@@ -73,7 +73,7 @@ def table_cells(table, column_count):
             raise ValueError("table_grid")
 
 
-def format_table(table, width, ids):
+def format_table(table, width, ids, warnings=None):
     grid = first(table, W, "tblGrid")
     columns = children(grid, W, "gridCol") if grid else []
     widths = [positive(value(column, "w")) for column in columns]
@@ -112,6 +112,18 @@ def format_table(table, width, ids):
     if (existing_header is None and len(top_cells) > 1 and has_body_number
             and all(text(cell).strip() and not NUMBER.fullmatch(text(cell).strip()) for cell in top_cells)):
         ensure(ensure(first_row, "trPr"), "tblHeader", {"val": 1})
+    heights = {}
+    for row, cell, start, end in cells:
+        capacity = max(4, sum(sizes[start:end]) // 140)
+        paragraphs = children(cell, W, "p")
+        lines = sum(max(1, (len(text(para)) + capacity - 1) // capacity) for para in paragraphs)
+        heights[row] = max(heights.get(row, 0), 300 * max(1, lines) + 140)
+    keep_table = sum(heights.values()) < 11200 and not table.getElementsByTagNameNS(W, "drawing")
+    if not keep_table and warnings is not None:
+        warnings.append("table_continuation_review")
+    last_row = cells[-1][0]
+    for row in heights:
+        ensure(ensure(row, "trPr"), "cantSplit", {"val": 1})
     for row, cell, start, end in cells:
         props = ensure(cell, "tcPr")
         ensure(props, "tcW", {"type": "dxa", "w": sum(sizes[start:end])})
@@ -129,7 +141,10 @@ def format_table(table, width, ids):
                 style = "FKCellNumber"
             else:
                 style = "FKCellText"
-            assign(para, ids[style])
+            props = assign(para, ids[style])
+            if keep_table:
+                ensure(props, "keepNext", {"val": int(row is not last_row)})
+                ensure(props, "keepLines", {"val": 1})
     return True
 
 
@@ -154,8 +169,10 @@ def solid(parent, color):
 
 def border(shape):
     line = foreign(shape, A, "a", "ln", ("effectLst", "effectDag", "scene3d", "sp3d", "extLst"))
-    line.setAttribute("w", "9525")
-    solid(line, "000000")
+    for item in children(line, A):
+        if item.localName in {"noFill", "solidFill", "gradFill", "pattFill"}:
+            line.removeChild(item).unlink()
+    foreign(line, A, "a", "noFill", ("prstDash", "custDash", "round", "bevel", "miter", "headEnd", "tailEnd", "extLst"))
 
 
 def format_chart(package, path):
@@ -221,8 +238,13 @@ def apply_objects(package, profile, ids, enabled=None):
         if block.namespaceURI != W:
             continue
         if block.localName == "tbl" and "tables" in enabled:
-            if not format_table(block, width, ids):
+            if not format_table(block, width, ids, package.warnings):
                 package.warnings.append("complex_table_preserved")
+            prior = block.previousSibling
+            while prior is not None and (prior.nodeType != prior.ELEMENT_NODE or (prior.localName == "p" and not text(prior).strip())):
+                prior = prior.previousSibling
+            if prior is None or prior.localName != "p" or not re.match(r"^\s*(?:Таблица|Продолжение таблицы)\s+(?:[А-ЯA-Z]\.)?\d+", text(prior), re.I):
+                package.warnings.append("table_caption_missing")
         elif block.localName == "p" and "drawings" in enabled:
             drawings = block.getElementsByTagNameNS(W, "drawing")
             for drawing in drawings:

@@ -52,6 +52,10 @@ def add_title(package, ids, data):
     if clean["detail"]:
         main.append(f'({clean["detail"]})')
     people = ["Выполнил:", "студент группы " + clean["group"], clean["student"], "Проверил:", clean["reviewer"]]
+    for key in ("faculty", "department"):
+        if clean[key].isupper():
+            clean[key] = clean[key][:1] + clean[key][1:].lower()
+    main[:2] = [clean["faculty"], clean["department"]]
     rows = [*university, blank, *(("FKTitleWork" if index == 4 else "FKTitleMain", item)
                                    for index, item in enumerate(main)), *[blank] * 3,
             *(("FKTitlePerson", item) for item in people), *[blank] * 3, ("FKTitleCity", "Москва, " + year)]
@@ -82,6 +86,10 @@ def normalize_institution(package):
         return {}
     ministry, university, continuation = map(text, opening)
     patch = {}
+    for node in children(body)[2:cover[0]]:
+        label = text(node).strip()
+        if re.match(r"^(ФАКУЛЬТЕТ|КАФЕДРА)\b", label) and label.isupper() and plain_paragraph(node):
+            patch[node] = label[:1] + label[1:].lower()
     if (re.fullmatch(r"МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ РФ", ministry.strip(), re.I)
             and plain_paragraph(opening[0])):
         patch[opening[0]] = MINISTRY
@@ -202,4 +210,29 @@ def pagination(package, ids, cover):
                 first_path = package.rels[package.main].get(first_ident, ("", ""))[1]
                 if not first_path or has_field(package.dom(first_path), "PAGE"):
                     package.warnings.append("first_footer_requires_review")
+            body = first(package.document.documentElement, W, "body")
+            city = find_cover(body)
+            first_id = first_footer.getAttributeNS(REL[:-1], "id")
+            first_path = package.rels.get(package.main, {}).get(first_id, ("", "", True))[1]
+            if city and first_path and not has_field(package.dom(first_path), "PAGE"):
+                city_paragraph = city[1]
+                for run in children(city_paragraph, W, "r"):
+                    ensure(ensure(run, "rPr"), "vanish", {"val": 1})
+                props = ensure(city_paragraph, "pPr")
+                ensure(props, "spacing", {"before": 0, "after": 0, "line": 1, "lineRule": "exact"})
+                footer_doc = package.dom(first_path)
+                footer_paragraphs = children(footer_doc.documentElement, W, "p")
+                target = next((para for para in footer_paragraphs if CITY.fullmatch(text(para))), None)
+                if target is None:
+                    target = next((para for para in footer_paragraphs if not children(para)), None)
+                if target is None:
+                    target = footer_doc.documentElement.appendChild(element(footer_doc.documentElement, "p"))
+                assign(target, ids["FKTitleCity"])
+                from .references import replace_range
+                new = text(city_paragraph).strip()
+                if text(target):
+                    replace_range(target, 0, len(text(target)), [text_run(target, new)])
+                else:
+                    target.appendChild(text_run(target, new))
+                save(package, first_path, footer_doc)
     save(package, package.main, package.document)

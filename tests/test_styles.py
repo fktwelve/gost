@@ -54,7 +54,9 @@ class StyleTests(unittest.TestCase):
         first_pass = package.write()
         result = Package(first_pass)
         body = first(result.document.documentElement, W, "body")
-        heading, listing = children(body, W, "p")[:2]
+        spacer, heading, listing = children(body, W, "p")[:3]
+        self.assertEqual(text(spacer), "")
+        self.assertEqual(value(first(first(spacer, W, "pPr"), W, "pStyle")), "FKBlank")
         self.assertEqual(text(heading), "Результаты 12,5")
         level = first(first(first(heading, W, "pPr"), W, "numPr"), W, "ilvl")
         self.assertEqual(value(level), "1")

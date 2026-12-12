@@ -36,8 +36,8 @@ class ObjectTests(unittest.TestCase):
         chart = result.dom(chart_path)
         self.assertEqual(chart.getElementsByTagNameNS(C, "ser")[0].toxml(), series)
         self.assertEqual([x.getAttribute("val") for x in chart.getElementsByTagNameNS(A, "srgbClr")],
-                         ["FFFFFF", "FFFFFF", "000000"])
-        self.assertEqual(chart.getElementsByTagNameNS(A, "ln")[0].getAttribute("w"), "9525")
+                         ["FFFFFF", "FFFFFF"])
+        self.assertIsNotNone(first(chart.getElementsByTagNameNS(A, "ln")[0], A, "noFill"))
 
     def test_merged_grid(self):
         source = sample()

@@ -30,7 +30,8 @@ def style_specs(profile):
         "FKCenter": ParagraphStyle("Текст по центру", "center"),
         "FKLeft": ParagraphStyle("Текст слева", "left"),
         "FKRight": ParagraphStyle("Текст справа", "right"),
-        "FKUnnumbered": ParagraphStyle("Заголовок без номера", "center", bold=True, outline=0, keep_next=True),
+        "FKUnnumbered": ParagraphStyle("Заголовок без номера", "center", bold=True, outline=0, keep_next=True, new_page=True),
+        "FKUnnumberedSub": ParagraphStyle("Подзаголовок без номера", "center", bold=True, outline=1, keep_next=True),
         "FKTitleUniversity": ParagraphStyle("Титульник - университет", "center", size=32, line=360),
         "FKTitleWork": ParagraphStyle("Титульник - вид работы", "center", line=360, bold=True),
         "FKTitleMain": ParagraphStyle("Титульник - основной", "center", line=360),
@@ -56,7 +57,7 @@ def style_specs(profile):
     }
     for level in range(1, 10):
         specs[f"Heading{level}"] = ParagraphStyle(
-            f"Заголовок {level}", "center", bold=True, outline=level - 1, keep_next=True
+            f"Заголовок {level}", "center", bold=True, outline=level - 1, keep_next=True, new_page=level == 1
         )
     for level in range(1, 4):
         specs[f"TOC{level}"] = ParagraphStyle(f"Содержание {level}", "left")
@@ -143,7 +144,7 @@ class StyleManager:
         if defaults is None:
             defaults = self.root.insertBefore(element(self.root, "docDefaults"), self.root.firstChild)
         formatting(ensure(ensure(defaults, "rPrDefault"), "rPr"), font, self.profile["font_half_points"])
-        para_props(ensure(ensure(defaults, "pPrDefault"), "pPr"), ParagraphStyle("Обычный", "both", self.profile["first_line_twips"]))
+        para_props(ensure(ensure(defaults, "pPrDefault"), "pPr"), ParagraphStyle("Обычный", "both", self.profile["first_line_twips"], line=self.profile.get("body_line", 360)))
         width = self.profile["object_width_twips"]
         for ident, spec in style_specs(self.profile).items():
             style = self.style(ident, "paragraph", spec.name)
@@ -161,7 +162,7 @@ class StyleManager:
                 ensure(ppr, "spacing", {"lineRule": "exact"})
             if ident.startswith("TOC"):
                 if int(ident[-1]) > 1:
-                    ensure(ppr, "ind", {"left": 210 * (int(ident[-1]) - 1)})
+                    ensure(ppr, "ind", {"left": self.profile["first_line_twips"]})
                 add_tab(ppr, width, "right", "dot")
             if ident in {"FKEquation", "FKTOCHeader"}:
                 add_tab(ppr, width // 2, "center")
@@ -287,6 +288,8 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
         if role == "heading":
             previous_is_toc = block["id"] > 0 and analysis["blocks"][block["id"] - 1]["kind"] == "toc"
             props = assign(node, ids[f"Heading{level}"], preserve_breaks=previous_is_toc)
+            if level == 1:
+                ensure(props, "pageBreakBefore", {"val": 1})
             prefix = re.match(r"^(\s*\d{1,3}(?:\.\d{1,3})*\.?\s+)(?=\S)", text(node))
             if prefix and not strip_simple_prefix(node, prefix.group(1)):
                 remove(props, "numPr")
@@ -296,6 +299,8 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             apply_number(props, heading_num, level - 1)
         elif role == "unnumbered_heading":
             assign(node, ids["FKUnnumbered"], keep_list=False)
+        elif role == "unnumbered_subheading":
+            assign(node, ids["FKUnnumberedSub"], keep_list=False, preserve_breaks=False)
         elif role == "table_label":
             assign(node, ids["FKTableCaption"], keep_list=False)
         elif role == "appendix":
@@ -316,6 +321,25 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
                 props = first(run, W, "rPr")
                 if props is not None:
                     remove(props, "rFonts", "color", "sz", "szCs")
+    for index, block in enumerate(analysis["blocks"]):
+        override = (overrides or {}).get(str(index), {})
+        role = override.get("kind", block["kind"])
+        level = override.get("level", block["level"]) or 1
+        if role != "unnumbered_subheading" and not (role == "heading" and level > 1):
+            continue
+        node = blocks[index]
+        prior = blocks[index - 1] if index else None
+        if prior is not None and prior.namespaceURI == W and prior.localName == "p" and all(
+            item.localName in {"pPr", "r"} for item in children(prior)
+        ) and not text(prior).strip() and not any(
+            prior.getElementsByTagNameNS(W, tag) for tag in ("br", "drawing", "sectPr", "fldChar")
+        ):
+            spacer = prior
+        else:
+            spacer = element(body, "p")
+            body.insertBefore(spacer, node)
+        props = assign(spacer, ids["FKBlank"], preserve_breaks=False)
+        ensure(props, "keepNext", {"val": 1})
     if first(body, W, "sectPr") is None:
         ensure(body, "sectPr")
     for section in package.document.getElementsByTagNameNS(W, "sectPr"):

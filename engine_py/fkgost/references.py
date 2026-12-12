@@ -194,6 +194,55 @@ def formula_tabs(node):
     node.insertBefore(run, inline_math.nextSibling)
 
 
+def number_display_equations(package, ids):
+    """Add right-aligned native fields to standalone OMML only."""
+    from .fields import field_instructions
+    body = first(package.document.documentElement, W, "body")
+    changes = {}
+    number = 0
+    existing = [int(value(node, "id")) for node in package.document.getElementsByTagNameNS(W, "bookmarkStart")
+                if value(node, "id").isdigit()]
+    bookmark_id = max(existing, default=-1) + 1
+    for node in children(body, W, "p"):
+        expressions = children(node, M, "oMath")
+        wrappers = children(node, M, "oMathPara")
+        if not expressions and not wrappers:
+            continue
+        if has_field(node, "SEQ"):
+            number += sum(code.strip().startswith("SEQ FKEquation") for code in field_instructions(node))
+            continue
+        if text(node).strip() or not plain_paragraph(node, formula=True):
+            continue
+        for wrapper in wrappers:
+            for expression in children(wrapper, M, "oMath"):
+                node.insertBefore(expression, wrapper)
+            node.removeChild(wrapper)
+        expressions = children(node, M, "oMath")
+        if not expressions:
+            continue
+        formula_tabs(node)
+        # With more than one inline expression the right tab follows the last expression.
+        if len(expressions) > 1:
+            tab = expressions[0].nextSibling
+            node.insertBefore(tab, expressions[-1].nextSibling)
+        assign(node, ids["FKEquation"], keep_list=False)
+        node.appendChild(text_run(node, "("))
+        values = []
+        for index in range(len(expressions)):
+            if index:
+                node.appendChild(text_run(node, ", "))
+            number += 1
+            values.append(str(number))
+            target = Target(node, "equation", "", 0, 0, "", 0, str(number),
+                            f"fk_display_{bookmark_id}", "FKEquation")
+            for run in append_bookmarked(node, target, bookmark_id):
+                node.appendChild(run)
+            bookmark_id += 1
+        node.appendChild(text_run(node, ")"))
+        changes[node] = "(" + ", ".join(values) + ")"
+    return changes
+
+
 def apply_references(package, ids, plan):
     targets, references, blocked = plan
     blocked = set(blocked)

@@ -102,3 +102,19 @@ class PipelineTests(unittest.TestCase):
         )
         output = format_docx(replace(source, {path: chart}), PROFILE)
         self.assertEqual(output["audit"]["status"], "PASS")
+
+    def test_multiple_standalone_formulas_share_right_hand_number_group(self):
+        from engine_py.fkgost.analyze import text
+        from engine_py.fkgost.opc import M, W, Package
+        from tests.test_styles import input_with_paragraphs
+
+        source = input_with_paragraphs(
+            '<w:p><m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>'
+            '<m:oMath><m:r><m:t>y=2</m:t></m:r></m:oMath></w:p>'
+        )
+        result = Package(format_docx(source, PROFILE)["bytes"])
+        para = result.document.getElementsByTagNameNS(W, "p")
+        target = next(item for item in para if len(item.getElementsByTagNameNS(M, "oMath")) == 2)
+        self.assertEqual(text(target), "(1, 2)")
+        self.assertEqual(len(target.getElementsByTagNameNS(W, "instrText")), 2)
+        self.assertEqual(len(target.getElementsByTagNameNS(W, "tab")), 2)

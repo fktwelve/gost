@@ -448,7 +448,7 @@ export default function App() {
           <dl className="profile-spec">
             <div><dt>Страница</dt><dd>A4</dd></div>
             <div><dt>Основной текст</dt><dd>Times New Roman, 14 пт</dd></div>
-            <div><dt>Межстрочный интервал</dt><dd>Одинарный</dd></div>
+            <div><dt>Межстрочный интервал</dt><dd>1,5</dd></div>
             <div><dt>Поля слева / справа</dt><dd>25 / 15 мм</dd></div>
             <div><dt>Поля сверху / снизу</dt><dd>20 / 20 мм</dd></div>
           </dl>
