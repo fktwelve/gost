@@ -351,7 +351,7 @@ def round_table_values(package):
     for cell in package.document.getElementsByTagNameNS(W, "tc"):
         for paragraph in children(cell, W, "p"):
             original = text(paragraph)
-            match = re.fullmatch(r"(\s*)([+−-]?[0-9]{1,24})([,.])([0-9]{1,24})(\s*)", original)
+            match = re.fullmatch(r"(\s*)([+−-]?[0-9]{1,24})([,.])([0-9]{4,24})(\s*)", original)
             if not match or not plain_paragraph(paragraph) or paragraph in seen:
                 continue
             before, integer, separator, fraction, after = match.groups()

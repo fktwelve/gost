@@ -4,6 +4,7 @@ import unittest
 from engine_py.fkgost.analyze import text
 from engine_py.fkgost.objects import apply_objects
 from engine_py.fkgost.opc import A, C, M, W, WP, Package, first
+from engine_py.fkgost.pipeline import format_docx
 from engine_py.fkgost.styles import apply_styles
 from engine_py.fkgost.word import value
 from tests.synthetic import parts, sample
@@ -38,6 +39,21 @@ class ObjectTests(unittest.TestCase):
         self.assertEqual([x.getAttribute("val") for x in chart.getElementsByTagNameNS(A, "srgbClr")],
                          ["FFFFFF", "FFFFFF"])
         self.assertIsNotNone(first(chart.getElementsByTagNameNS(A, "ln")[0], A, "noFill"))
+
+    def test_rounds_only_values_with_more_than_three_decimal_places(self):
+        for original, expected in (
+            ("12,5", "12,5"), ("12,50", "12,50"), ("12,500", "12,500"),
+            ("12,34567", "12,346"), ("12.3454", "12.345"), ("12,9999", "13,000"),
+        ):
+            with self.subTest(original=original):
+                source = sample()
+                path = "word/document.xml"
+                xml = parts(BytesIO(source))[path].replace(
+                    b"<w:t>12,5</w:t>", f"<w:t>{original}</w:t>".encode()
+                )
+                output = format_docx(replace(source, {path: xml}), PROFILE, {})["bytes"]
+                table = Package(output).document.getElementsByTagNameNS(W, "tbl")[0]
+                self.assertEqual(text(table), expected)
 
     def test_merged_grid(self):
         source = sample()
