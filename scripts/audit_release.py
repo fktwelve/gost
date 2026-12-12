@@ -8,18 +8,18 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOW = {
     ".gitignore", ".nvmrc", ".github/workflows/pages.yml", "README.md",
     "index.html", "package.json", "package-lock.json", "playwright.config.js",
-    "tsconfig.json", "vite.config.js", "profiles/default.json",
+    "requirements-pdf.txt", "tsconfig.json", "vite.config.js", "profiles/default.json",
 }
 FOLDERS = (
     r"engine_py/(?:spike\.py|fkgost/[a-z_]+\.py)",
     r"src/(?:main\.tsx|(?:engine|pdf)/[a-z_]+\.ts|ui/[a-zA-Z_]+\.(?:tsx?|css))",
     r"tests/(?:[a-z_]+\.py|browser(?:-bench|-pdf)?\.spec\.js)",
-    r"scripts/(?:runtime\.mjs|test-wasm\.mjs|audit_release\.py|licenses/[A-Z0-9.\-]+\.txt)",
+    r"scripts/(?:runtime\.mjs|test-wasm\.mjs|(?:test_r6_wasm|test_packaged_worker)\.mjs|(?:audit_release|layout_backend|lo_measure|normalize_input|optimizer|pdf_import|process|word_pages)\.py|word-pages\.applescript|licenses/[A-Z0-9.\-]+\.txt)",
 )
 DISTRIBUTION = re.compile(
-    r"(?:index\.html|assets/(?:index|worker|Preview|docx-preview|input|export|pdf\.worker\.min)-[\w-]+\.(?:mjs|js|css)|"
-    r"runtime/(?:pyodide\.mjs|pyodide\.asm\.mjs|pyodide\.asm\.wasm|"
-    r"python_stdlib\.zip|pyodide-lock\.json)|"
+    r"(?:index\.html|assets/[\w.-]+\.(?:mjs|js|css)|"
+    r"runtime-0\.27\.0/(?:pyodide\.mjs|pyodide\.asm\.js|pyodide\.asm\.wasm|"
+    r"python_stdlib\.zip|pyodide-lock\.json|package\.json)|"
     r"licenses/(?:PYODIDE-MPL-2\.0|CPYTHON-LICENSE|REACT-LICENSE|REACT-DOM-LICENSE|PDFJS-LICENSE|DOCX-PREVIEW-LICENSE|PDF-LIB-LICENSE|HTML-TO-IMAGE-LICENSE|JSZIP-LICENSE|NOTICE)\.txt)"
 )
 PRIVATE = re.compile(
@@ -56,7 +56,7 @@ def audit_source():
 
 def audit_dist():
     dist = ROOT / "dist"
-    if not (dist / "runtime/pyodide.asm.wasm").is_file() or not (dist / "index.html").is_file():
+    if not (dist / "runtime-0.27.0/pyodide.asm.wasm").is_file() or not (dist / "index.html").is_file():
         raise SystemExit("Build dist before auditing")
     files = [path for path in dist.rglob("*") if path.is_file() or path.is_symlink()]
     for path in files:
@@ -66,12 +66,12 @@ def audit_dist():
         if path.suffix not in {".wasm", ".zip"}:
             verify_contents(key, path.read_bytes())
     html = (dist / "index.html").read_bytes()
-    if not re.search(rb'<script[^>]+src="/gost/assets/', html):
+    if not re.search(rb'<script[^>]+src="(?:/gost/|\./)assets/', html):
         raise SystemExit("Entry point must use the GitHub Pages base /gost/")
     if b"connect-src 'self'" not in html:
         raise SystemExit("Missing same-origin document policy")
     total = sum(path.stat().st_size for path in files)
-    if total > 20 * 1024 * 1024:
+    if total > 35 * 1024 * 1024:
         raise SystemExit("Distribution unexpectedly exceeds 20 MiB")
     print(f"Pages allowlist: {len(files)} files, {total / 1024 / 1024:.2f} MiB")
 

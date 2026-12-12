@@ -91,7 +91,7 @@ class PipelineTests(unittest.TestCase):
         links = document.getElementsByTagNameNS(W, "hyperlink")
         self.assertEqual([text(link) for link in links], ["1. Расчёт", "1.1. Этап расчёта"])
         self.assertTrue(has_field(document, "PAGEREF"))
-        self.assertEqual(len(document.getElementsByTagNameNS(W, "pageBreakBefore")), 1)
+        self.assertEqual(sum(f.getAttributeNS(W, "val") not in {"0", "false", "off"} for f in document.getElementsByTagNameNS(W, "pageBreakBefore")), 1)
         self.assertEqual(parts(BytesIO(format_docx(output, PROFILE)["bytes"])), parts(BytesIO(output)))
 
     def test_chart_no_fill_normalized_without_changing_chart_data(self):

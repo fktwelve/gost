@@ -44,7 +44,7 @@ def children(node, ns=None, name=None):
 
 
 def first(node, ns, name):
-    return next(iter(children(node, ns, name)), None)
+    return next(iter(children(node, ns, name)), None) if node is not None else None
 
 
 def safe_xml(data, limits=Limits()):

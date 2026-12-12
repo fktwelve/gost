@@ -1,46 +1,19 @@
 import { test, expect } from '@playwright/test';
-import { PDFDocument } from 'pdf-lib';
 import { execFileSync } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
-
-test('PDF with text and scan imports locally and offers both downloads', async ({ page }, info) => {
-  test.setTimeout(60_000);
-  const input = await PDFDocument.create();
-  input.addPage([595, 842]).drawText('Engineering test report', { x: 70, y: 680, size: 14 });
-  const image = await input.embedPng('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGOQMIwDAAEMAKhu9ptVAAAAAElFTkSuQmCC');
-  input.addPage([595, 842]).drawImage(image, { x: 70, y: 300, width: 250, height: 250 });
-  const requests = [];
-  page.on('request', request => requests.push([request.method(), request.url()]));
-  await page.goto('/gost/');
-  await page.getByLabel('Документ Word').setInputFiles({
-    name: 'synthetic.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await input.save()),
-  });
-  const format = page.getByRole('button', { name: 'Оформить документ' });
-  await expect(format).toBeEnabled({ timeout: 25000 });
-  await expect(page.getByText('1 из 2 страниц', { exact: false })).toBeVisible();
-  await page.getByRole('button', { name: 'Предпросмотр исходного PDF' }).click();
-  await expect(page.getByLabel('Страница PDF 1')).toBeVisible();
-  await page.getByRole('button', { name: 'Далее', exact: true }).click();
-  await expect(page.getByLabel('Страница PDF 2')).toBeVisible();
-  await format.click();
-  const word = page.getByRole('link', { name: 'Скачать DOCX' });
-  await expect(word).toBeVisible({ timeout: 25000 });
-  const wordDownload = page.waitForEvent('download');
-  await word.click();
-  const path = info.outputPath('formatted.docx');
-  await (await wordDownload).saveAs(path);
-  const inventory = JSON.parse(execFileSync('python3', ['-m', 'engine_py.fkgost.cli', 'analyze', path]));
-  expect(inventory.inventory.drawings).toBe(1);
-  expect(inventory.blocks.some(block => block.preview.includes('Engineering test report'))).toBe(true);
-  await page.getByRole('button', { name: 'Предпросмотр и PDF' }).click();
-  await page.getByRole('button', { name: 'Подготовить PDF' }).click({ timeout: 18000 });
-  const pdf = page.getByRole('link', { name: 'Скачать PDF' });
-  await expect(pdf).toBeVisible({ timeout: 15000 });
-  const pdfDownload = page.waitForEvent('download');
-  await pdf.click();
-  const target = info.outputPath('formatted.pdf');
-  await (await pdfDownload).saveAs(target);
-  const generated = await PDFDocument.load(await readFile(target));
-  expect(generated.getPageCount()).toBe(2);
-  expect(requests.every(([method, url]) => method === 'GET' && url.startsWith('http://127.0.0.1:4173/gost/'))).toBe(true);
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+function textPdf(grid = false) {
+  const stream = 'BT /F1 14 Tf 50 750 Td (Test document 12.345) Tj ET\n' + (grid ?
+    '50 620 m 250 620 l 50 650 m 250 650 l 50 680 m 250 680 l 50 620 m 50 680 l 150 620 m 150 680 l 250 620 m 250 680 l S\n' +
+    'BT /F1 12 Tf 60 660 Td (Column A) Tj 100 0 Td (Column B) Tj -100 -30 Td (Item C) Tj 100 0 Td (Item D) Tj ET\n' : '');
+  const objects=['<< /Type /Catalog /Pages 2 0 R >>','<< /Type /Pages /Kids [3 0 R] /Count 1 >>','<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>','<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',`<< /Length ${stream.length} >>\nstream\n${stream}endstream`];
+  let body='%PDF-1.4\n',offsets=[0];for(let i=0;i<objects.length;i++){offsets.push(body.length);body+=`${i+1} 0 obj\n${objects[i]}\nendobj\n`;}
+  const start=body.length;body+=`xref\n0 ${offsets.length}\n0000000000 65535 f \n`+offsets.slice(1).map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`;return Buffer.from(body);
+}
+test('static browser imports PDF and downloads editable DOCX without uploading', async ({page},info) => {
+  const unexpected=[];page.on('request',r=>{if(r.method()!=='GET'||!r.url().startsWith('http://127.0.0.1:4173/gost/'))unexpected.push(r.url());});
+  await page.goto('/gost/');await page.getByLabel('Исходный документ').setInputFiles({name:'report.pdf',mimeType:'application/pdf',buffer:textPdf(true)});
+  const action=page.getByRole('button',{name:'Оформить документ'});await expect(action).toBeEnabled({timeout:40000});await action.click();
+  const link=page.getByRole('link',{name:'Скачать DOCX'});await expect(link).toBeVisible({timeout:40000});const dl=page.waitForEvent('download');await link.click();const f=await dl;const out=info.outputPath('pdf-import.docx');mkdirSync(dirname(out),{recursive:true});await f.saveAs(out);
+  execFileSync('python3',['-c','import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; xml=z.read("word/document.xml"); assert b"Test document 12.345" in xml; assert b"<w:tbl>" in xml and b"Item D" in xml',out]);expect(unexpected).toEqual([]);
 });

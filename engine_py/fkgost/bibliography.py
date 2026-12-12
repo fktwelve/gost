@@ -8,7 +8,7 @@ from .fields import text_run
 from .opc import PackageError, W, children, first
 from .references import plain_paragraph, replace_range
 from .styles import apply_number, assign, numbering
-from .word import save
+from .word import ensure, remove, save
 
 HEADINGS = {"список использованной литературы", "список литературы", "библиографический список"}
 PREFIX = re.compile(r"^\s*\d{1,4}[.)]\s+")
@@ -150,18 +150,21 @@ def bibliography_review(package, entries=None):
     return result
 
 
-def apply_bibliography(package, ids, entries, approvals):
+def apply_bibliography(package, ids, entries, approvals, indent=709):
     if not entries:
         return
     num = None
     for index, node in entries.items():
         raw = text(node)
-        if not plain_paragraph(node):
-            package.warnings.append("bibliography_complex_entry_preserved")
-            continue
-        props = assign(node, ids["FKBibliography"])
+        simple = plain_paragraph(node)
+        props = assign(node, ids["FKBibliography"], keep_list=False, preserve_breaks=False)
+        remove(props, "tabs", "rPr")
+        ensure(props, "jc", {"val": "both"})
+        ensure(props, "spacing", {"before": 0, "after": 0, "line": 360, "lineRule": "auto", "beforeAutospacing": 0, "afterAutospacing": 0})
+        ensure(props, "keepNext", {"val": 0})
+        ensure(props, "pageBreakBefore", {"val": 0})
         approved = approvals.get(str(index))
-        if approved:
+        if approved and simple:
             proposed = review_entry(raw, approved)
             if proposed["missing"]:
                 package.warnings.append("bibliography_missing_data")
@@ -169,9 +172,18 @@ def apply_bibliography(package, ids, entries, approvals):
                 replace_range(node, 0, len(raw), [text_run(node, proposed["proposed"])])
                 raw = proposed["proposed"]
         prefix = PREFIX.match(raw)
-        if prefix:
+        if prefix and simple:
             replace_range(node, 0, prefix.end(), [])
+        elif prefix:
+            # Keep an explicit complex label rather than producing a duplicate.
+            package.warnings.append("bibliography_complex_number_preserved")
+            ensure(props, "ind", {"left": 0, "right": 0, "firstLine": indent})
+            continue
         if num is None:
             num = numbering(package, "fkgost Bibliography", 1)
         apply_number(props, num)
+        ensure(props, "ind", {"left": 0, "right": 0, "firstLine": indent})
+        for run in node.getElementsByTagNameNS(W, "r"):
+            rpr = ensure(run, "rPr")
+            remove(rpr, "rFonts", "sz", "szCs", "color")
     save(package, package.main, package.document)

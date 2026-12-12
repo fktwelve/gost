@@ -2,7 +2,7 @@
 from datetime import date
 import re
 
-from .analyze import CITY, find_cover, text
+from .analyze import CITY, find_cover, text, protected_front
 from .fields import append_field, has_field, text_run
 from .opc import REL, W, PackageError, children, first
 from .styles import assign
@@ -26,6 +26,9 @@ def has_generated_cover(body, ids):
 def add_title(package, ids, data):
     body = first(package.document.documentElement, W, "body")
     cover = find_cover(body)
+    if protected_front(body):
+        if data: package.warnings.append("existing_cover_preserved")
+        return True
     if not data:
         return cover is not None
     if cover or has_generated_cover(body, ids):
@@ -79,7 +82,7 @@ def normalize_institution(package):
     from .references import plain_paragraph, replace_range
     body = first(package.document.documentElement, W, "body")
     cover = find_cover(body)
-    if not cover:
+    if not cover or protected_front(body):
         return {}
     opening = children(body)[:3]
     if len(opening) != 3 or any(node.localName != "p" for node in opening):
@@ -107,7 +110,7 @@ def normalize_institution(package):
 def format_existing_cover(package, ids):
     body = first(package.document.documentElement, W, "body")
     cover = find_cover(body)
-    if not cover:
+    if not cover or protected_front(body):
         return
     blocks = children(body)[:cover[0] + 1]
     if blocks and text(blocks[0]) == MINISTRY:
@@ -169,7 +172,12 @@ def pagination(package, ids, cover):
     if not sections:
         return
     inherited = None
+    body = first(package.document.documentElement,W,"body")
+    protected_sections = {x for n in protected_front(body) for x in n.getElementsByTagNameNS(W,"sectPr")}
     for index, section in enumerate(sections):
+        if section in protected_sections: continue
+        # 0.7 cm from physical bottom, body margins unchanged.
+        ensure(section, "pgMar", {"footer": 397})
         current = next((node for node in children(section, W, "footerReference")
                         if value(node, "type") == "default"), None)
         if current is None and inherited is None:
@@ -190,6 +198,22 @@ def pagination(package, ids, cover):
             assign(para, ids["FKPage"])
             append_field(para, "PAGE")
             save(package, inherited, footer)
+        # Normalize the actual existing PAGE paragraph, not only new footers.
+        for para in children(footer.documentElement, W, "p"):
+            if has_field(para, "PAGE"):
+                props = assign(para, ids["FKPage"], keep_list=False, preserve_breaks=False)
+                remove(props, "tabs", "rPr")
+                ensure(props, "jc", {"val": "center"})
+                ensure(props, "ind", {"left": 0, "right": 0, "firstLine": 0})
+                ensure(props, "spacing", {"before": 0, "after": 0, "line": 240, "lineRule": "auto"})
+                for run in para.getElementsByTagNameNS(W, "r"):
+                    rpr = ensure(run, "rPr")
+                    remove(rpr, "rStyle", "sz", "szCs", "rFonts", "color")
+                    ensure(rpr, "i", {"val": 0})
+                    ensure(rpr, "b", {"val": 0})
+            elif not text(para).strip() and not any(para.getElementsByTagNameNS(W, tag) for tag in ("drawing", "object", "fldChar", "fldSimple", "bookmarkStart", "bookmarkEnd", "br")) and not any(first(r, W, "tab") is not None for r in para.getElementsByTagNameNS(W, "r")):
+                footer.documentElement.removeChild(para)
+        save(package, inherited, footer)
         count = first(section, W, "pgNumType")
         if count is not None and count.hasAttributeNS(W, "start"):
             count.removeAttributeNS(W, "start")

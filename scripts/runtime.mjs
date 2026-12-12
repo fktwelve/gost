@@ -1,9 +1,9 @@
 import { cp, mkdir } from 'node:fs/promises';
 
-const runtime = new URL('../public/runtime/', import.meta.url);
+const runtime = new URL('../public/runtime-0.27.0/', import.meta.url);
 await mkdir(runtime, { recursive: true });
 for (const name of [
-  'pyodide.mjs', 'pyodide.asm.mjs', 'pyodide.asm.wasm',
+  'pyodide.mjs', 'pyodide.asm.js', 'pyodide.asm.wasm',
   'pyodide-lock.json', 'python_stdlib.zip',
 ]) {
   await cp(new URL('../node_modules/pyodide/' + name, import.meta.url), new URL(name, runtime));

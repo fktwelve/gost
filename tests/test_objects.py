@@ -40,10 +40,10 @@ class ObjectTests(unittest.TestCase):
                          ["FFFFFF", "FFFFFF"])
         self.assertIsNotNone(first(chart.getElementsByTagNameNS(A, "ln")[0], A, "noFill"))
 
-    def test_rounds_only_values_with_more_than_three_decimal_places(self):
+    def test_rounds_significant_fraction_without_padding(self):
         for original, expected in (
-            ("12,5", "12,5"), ("12,50", "12,50"), ("12,500", "12,500"),
-            ("12,34567", "12,346"), ("12.3454", "12.345"), ("12,9999", "13,000"),
+            ("12,5", "12,5"), ("12,50", "12,5"), ("12,500", "12,5"),
+            ("12,34567", "12,346"), ("12.3454", "12.345"), ("12,9999", "13"), ("0,00975", "0,00975"), ("0,000899", "0,000899"), ("0,0008998", "0,0009"), ("12", "12"), ("12,000", "12"), ("3,0622E-10", "3,0622E-10"), ("12,00012345", "12,000123"), ("1,23456E-10", "1,235E-10"),
         ):
             with self.subTest(original=original):
                 source = sample()

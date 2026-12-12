@@ -122,7 +122,16 @@ def validate(before, after, plan=None):
         old = before_doc.getElementsByTagNameNS(ns, tag)
         new = after_doc.getElementsByTagNameNS(ns, tag)
         if (ns, tag) == (W, "hyperlink"):
-            old_links = [node for node in old if not value(node, "anchor").startswith("fk_toc_")]
+            from .toc import native_toc_block
+            def old_toc_link(node):
+                ancestor = node.parentNode
+                while ancestor is not None and ancestor.nodeType == ancestor.ELEMENT_NODE:
+                    if ancestor.localName == "sdt" and native_toc_block(ancestor):
+                        return True
+                    ancestor = ancestor.parentNode
+                return False
+            old_links = [node for node in old if not value(node, "anchor").startswith("fk_toc_")
+                         and not (plan.get("rebuilt_toc") and old_toc_link(node))]
             new_links = [node for node in new if not value(node, "anchor").startswith("fk_toc_")]
         else:
             old_links, new_links = old, new

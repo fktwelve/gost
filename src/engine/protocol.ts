@@ -36,12 +36,13 @@ export type FormatOptions = {
   bibliography?: boolean;
   toc?: boolean;
   toc_depth?: number;
+  force_toc?: boolean;
 };
 
 export type ExportInfo = {
   audit: { status: 'PASS'; verified: string[]; word_layout: 'UNVERIFIED' };
   warnings: string[];
-  field_update_state: 'pending_word';
+  field_update_state: 'pending_word' | 'estimated';
   has_toc: boolean;
 };
 

@@ -6,12 +6,12 @@ from .analyze import analyze_package, text
 from .bibliography import PREFIX, apply_bibliography, bibliography_review, locate_entries, review_entry
 from .fields import has_field
 from .integrity import table_semantics, require_text, validate
-from .objects import apply_objects, object_spacing, round_table_values
+from .objects import add_missing_table_captions, fit_captioned_pairs, apply_objects, object_spacing, round_table_values, rounded_table_number
 from .opc import W, Package, PackageError, children, first
 from .references import apply_references, map_references, number_display_equations, plain_paragraph, public_links
 from .styles import apply_styles
 from .title import add_title, find_cover, format_existing_cover, normalize_institution, pagination, update_title_year
-from .toc import add_toc, request_update
+from .toc import add_toc, request_update, compact_layout_gaps, normalize_toc_runs
 
 
 def analyze(source, profile=None):
@@ -68,6 +68,10 @@ def format_docx(source, profile, options=None):
     digest = options.get("source_digest")
     if digest and digest != hashlib.sha256(source).hexdigest():
         raise PackageError("Документ изменился. Повторите анализ.")
+    # Word proofing and cached page-break markers are disposable layout metadata.
+    for tag in ("proofErr", "lastRenderedPageBreak"):
+        for marker in list(package.document.getElementsByTagNameNS(W, tag)):
+            marker.parentNode.removeChild(marker)
     body = first(package.document.documentElement, W, "body")
     nodes = children(body)
     paragraphs = list(package.document.getElementsByTagNameNS(W, "p"))
@@ -100,8 +104,17 @@ def format_docx(source, profile, options=None):
         apply_objects(package, profile, ids, enabled)
     require_text(paragraphs, expected)
     if "tables" in enabled:
-        expected.update(round_table_values(package))
+        permitted = {para: rounded_table_number(expected[para])
+                     for cell in package.document.getElementsByTagNameNS(W, "tc")
+                     for para in children(cell, W, "p") if para in expected and plain_paragraph(para)}
+        permitted = {para: result for para, result in permitted.items() if expected[para] != result}
+        if round_table_values(package, profile) != permitted:
+            raise PackageError("Непредусмотренное изменение чисел таблиц.")
+        expected.update(permitted)
+        require_text(paragraphs, expected)
     expected_tables = table_semantics(package.document)
+    if "tables" in enabled:
+        expected.update(add_missing_table_captions(package, ids, references, options.get("references", True)))
     if options.get("references", True):
         apply_references(package, ids, references)
         reference_text_changes(references, expected)
@@ -118,7 +131,7 @@ def format_docx(source, profile, options=None):
             if str(index) in approvals:
                 original = review_entry(original, approvals[str(index)])["proposed"]
             expected[node] = PREFIX.sub("", original, count=1)
-        apply_bibliography(package, ids, bibliography, approvals)
+        apply_bibliography(package, ids, bibliography, approvals, profile["first_line_twips"])
     require_text(paragraphs, expected)
 
     expected.update(normalize_institution(package))
@@ -130,16 +143,23 @@ def format_docx(source, profile, options=None):
             node, start, end = change
             expected[node] = expected[node][:start] + options["title_year"] + expected[node][end:]
     pagination(package, ids, cover)
+    require_text(paragraphs, expected)
+    rebuilt_toc = False
     if options.get("toc", True):
         depth = options.get("toc_depth", profile["toc_depth"])
         if type(depth) is not int or depth not in {2, 3}:
             raise PackageError("Допустимая глубина содержания: 2 или 3 уровня.")
-        add_toc(package, ids, depth)
+        rebuilt_toc = add_toc(package, ids, depth)
     else:
         request_update(package)
-    require_text(paragraphs, expected)
+    if not rebuilt_toc:
+        require_text(paragraphs, expected)
+    normalize_toc_runs(package, ids)
+    compact_layout_gaps(package)
+    if "drawings" in enabled:
+        fit_captioned_pairs(package, profile)
     output = package.write()
-    audit = validate(source, output, {"expected_text": text(package.document), "expected_tables": expected_tables})
+    audit = validate(source, output, {"expected_text": text(package.document), "expected_tables": expected_tables, "rebuilt_toc": bool(rebuilt_toc)})
     if audit["status"] != "PASS":
         codes = ", ".join(item["rule_id"] for item in audit["checks"])
         raise PackageError("DOCX не прошёл контроль целостности (" + codes + ").")

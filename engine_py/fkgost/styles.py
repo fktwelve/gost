@@ -41,17 +41,17 @@ def style_specs(profile):
         "FKTitleSpacer": ParagraphStyle("Титульник - компактный интервал", "center", size=4, line=40),
         "FKTitleBlank": ParagraphStyle("Титульник - пустой абзац", "center", line=360),
         "FKTOCHeader": ParagraphStyle("Содержание - заголовок", "left", line=360, bold=True, keep_next=True),
-        "FKCellText": ParagraphStyle("Таблица - текст", "center", size=24),
-        "FKCellNumber": ParagraphStyle("Таблица - числа", "center", size=24),
-        "FKCellHeader": ParagraphStyle("Таблица - шапка", "center", size=24),
-        "FKCellIndent": ParagraphStyle("Таблица - текст с отступом", "center", size=24),
-        "FKCellNoIndent": ParagraphStyle("Таблица - текст без отступа", "center", size=24),
+        "FKCellText": ParagraphStyle("Таблица - текст", "center", size=profile["font_half_points"]),
+        "FKCellNumber": ParagraphStyle("Таблица - числа", "center", size=profile["font_half_points"]),
+        "FKCellHeader": ParagraphStyle("Таблица - шапка", "center", size=profile["font_half_points"]),
+        "FKCellIndent": ParagraphStyle("Таблица - текст с отступом", "center", size=profile["font_half_points"]),
+        "FKCellNoIndent": ParagraphStyle("Таблица - текст без отступа", "center", size=profile["font_half_points"]),
         "FKTableCaption": ParagraphStyle("Название таблицы", "left", keep_next=True),
-        "FKFigure": ParagraphStyle("Рисунок", "center", keep_next=True),
+        "FKFigure": ParagraphStyle("Рисунок", "center"),
         "FKFigureCaption": ParagraphStyle("Подпись рисунка", "center"),
         "FKEquation": ParagraphStyle("Формула", "left"),
         "FKEquationExplanation": ParagraphStyle("Пояснение к формуле", "both"),
-        "FKBibliography": ParagraphStyle("Список литературы", "both", indent),
+        "FKBibliography": ParagraphStyle("Список литературы", "both", indent, line=360),
         "FKAppendix": ParagraphStyle("Приложение", "center", line=heading_line, bold=True, outline=0, keep_next=True, new_page=True),
         "FKPage": ParagraphStyle("Номер страницы", "center"),
         "FKBlank": ParagraphStyle("Пустой абзац", "left"),
@@ -118,6 +118,8 @@ class StyleManager:
         self.root = self.dom.documentElement
         self.styles = {value(node, "styleId"): node for node in children(self.root, W, "style")}
         self.ids = {}
+        from .analyze import protected_front
+        self.protect_defaults = bool(protected_front(first(package.document.documentElement,W,"body")))
 
     def style(self, ident, kind, name):
         selected = ident
@@ -127,6 +129,9 @@ class StyleManager:
                                if value(node, "type") == kind and
                                value(first(node, W, "name")).casefold() in known_names), None)
             selected = recognized or ident
+        if self.protect_defaults:
+            selected="FK_R6_"+ident
+            name="fkgost – "+name
         while selected in self.styles and value(self.styles[selected], "type") != kind:
             selected = "FK_" + selected
         self.ids[ident] = selected
@@ -144,13 +149,14 @@ class StyleManager:
         defaults = first(self.root, W, "docDefaults")
         if defaults is None:
             defaults = self.root.insertBefore(element(self.root, "docDefaults"), self.root.firstChild)
-        formatting(ensure(ensure(defaults, "rPrDefault"), "rPr"), font, self.profile["font_half_points"])
-        para_props(ensure(ensure(defaults, "pPrDefault"), "pPr"), ParagraphStyle("Обычный", "both", self.profile["first_line_twips"], line=self.profile.get("body_line", 360)))
+        if not self.protect_defaults:
+            formatting(ensure(ensure(defaults, "rPrDefault"), "rPr"), font, self.profile["font_half_points"])
+            para_props(ensure(ensure(defaults, "pPrDefault"), "pPr"), ParagraphStyle("Обычный", "both", self.profile["first_line_twips"], line=self.profile.get("body_line", 360)))
         width = self.profile["object_width_twips"]
         for ident, spec in style_specs(self.profile).items():
             style = self.style(ident, "paragraph", spec.name)
             if ident == "Normal":
-                attr(style, "default", 1)
+                if not self.protect_defaults: attr(style, "default", 1)
                 remove(style, "basedOn")
             else:
                 ensure(style, "basedOn", {"val": self.ids["Normal"]})
@@ -158,7 +164,7 @@ class StyleManager:
             ensure(style, "qFormat")
             ppr = ensure(style, "pPr")
             para_props(ppr, spec)
-            remove(ppr, "tabs")
+            remove(ppr, "tabs", "numPr")
             if ident == "FKTitleSpacer":
                 ensure(ppr, "spacing", {"lineRule": "exact"})
             if ident.startswith("TOC"):
@@ -172,8 +178,9 @@ class StyleManager:
             formatting(rpr, font, spec.size)
             ensure(rpr, "b", {"val": int(spec.bold)})
             ensure(rpr, "bCs", {"val": int(spec.bold)})
-            if ident.startswith("FKTitle"):
+            if ident.startswith(("FKTitle", "TOC", "Heading")) or ident in {"FKTOCHeader", "FKUnnumbered", "FKUnnumberedSub", "FKAppendix", "FKPage", "FKBibliography"}:
                 ensure(rpr, "i", {"val": 0})
+                ensure(rpr, "iCs", {"val": 0})
         for ident, name, bold in [
             ("FKCaptionLabel", "Обозначение объекта", 1),
             ("FKFormulaRef", "Ссылка на формулу", 1),
@@ -186,6 +193,8 @@ class StyleManager:
             ensure(props, "b", {"val": bold})
             ensure(props, "bCs", {"val": bold})
             ensure(props, "u", {"val": "none"})
+            ensure(props, "i", {"val": 0})
+            ensure(props, "iCs", {"val": 0})
             ensure(props, "color", {"val": "000000"})
         table = self.style("FKTable", "table", "Таблица fkgost")
         props = ensure(table, "tblPr")
@@ -290,7 +299,7 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             previous_is_toc = block["id"] > 0 and analysis["blocks"][block["id"] - 1]["kind"] == "toc"
             props = assign(node, ids[f"Heading{level}"], preserve_breaks=previous_is_toc)
             if level == 1:
-                ensure(props, "pageBreakBefore", {"val": 1})
+                ensure(props, "pageBreakBefore", {"val": int(profile.get("chapter_new_page", True))})
             prefix = re.match(r"^(\s*\d{1,3}(?:\.\d{1,3})*\.?\s+)(?=\S)", text(node))
             if prefix and not strip_simple_prefix(node, prefix.group(1)):
                 remove(props, "numPr")
@@ -301,13 +310,22 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
                 heading_num = numbering(package, "fkgost Headings", 9, ids)
             apply_number(props, heading_num, level - 1)
         elif role == "unnumbered_heading":
-            assign(node, ids["FKUnnumbered"], keep_list=False)
+            props = assign(node, ids["FKUnnumbered"], keep_list=False)
+            ensure(props, "ind", {"left": 0, "right": 0, "firstLine": 0})
         elif role == "unnumbered_subheading":
             assign(node, ids["FKUnnumberedSub"], keep_list=False, preserve_breaks=False)
         elif role == "table_label":
             assign(node, ids["FKTableCaption"], keep_list=False)
         elif role == "appendix":
             assign(node, ids["FKAppendix"], keep_list=False)
+        elif role == "list":
+            props = assign(node, ids["Normal"], keep_list=True)
+            remove(props, "tabs", "ind")
+            ensure(props, "ind", {"left": 0, "right": 0, "firstLine": profile["first_line_twips"]})
+            ensure(props, "snapToGrid", {"val": 0})
+            ensure(props, "adjustRightInd", {"val": 0})
+            ensure(props, "spacing", {"before": 0, "after": 0, "line": profile.get("body_line", 360), "lineRule": "auto", "beforeAutospacing": 0, "afterAutospacing": 0})
+            ensure(props, "jc", {"val": "both"})
         elif role in {"paragraph", "blank"}:
             assign(node, ids["Normal" if role == "paragraph" else "FKBlank"])
         elif role == "math":
@@ -317,6 +335,20 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
                 assign(node, ids["FKCenter"])
         elif drawings and role in {"chart", "picture"}:
             assign(node, ids["Normal" if text(node).strip() else "FKFigure"])
+        if role in {"heading", "unnumbered_heading", "unnumbered_subheading", "appendix"}:
+            props = ensure(node, "pPr")
+            ensure(props, "jc", {"val": "center"})
+            ensure(props, "ind", {"left": 0, "right": 0, "firstLine": 0})
+            ensure(props, "keepNext", {"val": 1})
+            ensure(props, "keepLines", {"val": 1})
+            ensure(props, "outlineLvl", {"val": level - 1 if role == "heading" else (1 if role == "unnumbered_subheading" else 0)})
+            ensure(props, "pageBreakBefore", {"val": int(role in {"unnumbered_heading", "appendix"} or (level == 1 and profile.get("chapter_new_page", True)))})
+            for run_props in [ensure(props, "rPr")] + [ensure(run, "rPr") for run in node.getElementsByTagNameNS(W, "r") if children(run, W, "t")]:
+                formatting(run_props, profile["font"], 28)
+                ensure(run_props, "b", {"val": 1})
+                ensure(run_props, "bCs", {"val": 1})
+                ensure(run_props, "i", {"val": 0})
+                ensure(run_props, "iCs", {"val": 0})
         if role in {"paragraph", "heading", "unnumbered_heading", "appendix"}:
             for run in node.getElementsByTagNameNS(W, "r"):
                 if not children(run, W, "t"):
@@ -331,6 +363,12 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
         if role != "unnumbered_subheading" and not (role == "heading" and level > 1):
             continue
         node = blocks[index]
+        # Compact algorithm-style subsection sequences (heading directly followed
+        # by a numbered list) rather than pushing a few steps onto a new page.
+        if (index and index + 1 < len(blocks) and
+                analysis["blocks"][index - 1]["kind"] == "list" and
+                analysis["blocks"][index + 1]["kind"] == "list"):
+            continue
         prior = blocks[index - 1] if index else None
         if prior is not None and prior.namespaceURI == W and prior.localName == "p" and all(
             item.localName in {"pPr", "r"} for item in children(prior)
@@ -345,11 +383,39 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
         ensure(props, "keepNext", {"val": 1})
     if first(body, W, "sectPr") is None:
         ensure(body, "sectPr")
+    from .analyze import protected_front
+    front = protected_front(body)
+    protected_sections = {x for n in front for x in n.getElementsByTagNameNS(W,"sectPr")}
     for section in package.document.getElementsByTagNameNS(W, "sectPr"):
+        if section in protected_sections: continue
         size = ensure(section, "pgSz")
         if value(size, "orient") != "landscape":
             attr(size, "w", profile["page_twips"][0])
             attr(size, "h", profile["page_twips"][1])
             ensure(section, "pgMar", profile["margins_twips"])
+    # Explicit list layout overrides Word numbering defaults, without changing counters or labels.
+    from .word import rel_part
+    path = rel_part(package, "numbering")
+    if path:
+        dom = package.dom(path); root = dom.documentElement
+        nums = {value(n, "numId"): n for n in children(root, W, "num")}
+        abstracts = {value(n, "abstractNumId"): n for n in children(root, W, "abstractNum")}
+        for block, node in zip(analysis["blocks"], blocks):
+            if block["kind"] != "list" or node.localName != "p": continue
+            num = first(first(node,W,"pPr"),W,"numPr")
+            concrete = nums.get(value(first(num,W,"numId")))
+            if concrete is None: continue
+            abstract = abstracts.get(value(first(concrete,W,"abstractNumId")))
+            level = value(first(num,W,"ilvl")) or "0"
+            levels = list(children(abstract,W,"lvl")) if abstract is not None else []
+            for override in children(concrete,W,"lvlOverride"):
+                if value(override,"ilvl")==level and first(override,W,"lvl") is not None:
+                    levels.append(first(override,W,"lvl"))
+            for lvl in levels:
+                if value(lvl,"ilvl") != level: continue
+                pp = ensure(lvl,"pPr"); remove(pp,"ind","tabs")
+                ensure(pp,"ind",{"left":0,"right":0,"firstLine":profile["first_line_twips"]})
+                ensure(lvl,"suff",{"val":"space"})
+        save(package,path,dom)
     save(package, package.main, package.document)
     return ids

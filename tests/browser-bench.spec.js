@@ -16,7 +16,7 @@ test('desktop memory and time for nominal 1, 5, 10 and 20 MiB', async ({ browser
       'Path(sys.argv[1]).write_bytes(sample(int(sys.argv[2]) * 1024 * 1024 - 64 * 1024))',
     ].join('\n'), input, String(size)]);
     const operationStart = Date.now();
-    await page.getByLabel('Документ Word').setInputFiles(input);
+    await page.getByLabel('Исходный документ').setInputFiles(input);
     const action = page.getByRole('button', { name: 'Оформить документ' });
     await expect(action).toBeEnabled({ timeout: 15_000 });
     await action.click();

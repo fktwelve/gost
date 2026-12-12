@@ -291,12 +291,15 @@ def apply_references(package, ids, plan):
 
     for reference in reversed(references):
         target = contexts.get((reference.kind, reference.old))
-        if not target:
-            continue
         original = text(reference.node)
-        formula = reference.kind == "equation"
-        style = ids["FKFormulaRef" if formula else "FKCrossRef"]
+        style = ids["FKFormulaRef" if reference.kind == "equation" else
+                    "FKCaptionLabel" if reference.kind == "table" else "FKCrossRef"]
         start = reference.label_start
+        if not target:
+            if reference.kind in {"equation", "table"}:
+                replace_range(reference.node, start, reference.end,
+                              [text_run(reference.node, original[start:reference.end], style)])
+            continue
         before = text_run(reference.node, original[start:reference.number_start], style)
         fields = field_runs(reference.node, f"REF {target.bookmark}" + r" \h \* CHARFORMAT", target.number, style=style)
         suffix = original[reference.number_end:reference.end]

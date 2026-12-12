@@ -32,3 +32,5 @@ dist/
 /public/licenses/
 
 .superdesign/
+
+private_fixtures/

@@ -27,7 +27,7 @@ test('format and download locally with CPython parity', async ({ page }, info) =
   });
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto('/gost/');
-  await page.getByLabel('Документ Word').setInputFiles(input);
+  await page.getByLabel('Исходный документ').setInputFiles(input);
   const action = page.getByRole('button', { name: 'Оформить документ' });
   await expect(action).toBeEnabled({ timeout: 20_000 });
   await action.click();
@@ -36,9 +36,9 @@ test('format and download locally with CPython parity', async ({ page }, info) =
   const resultPromise = page.waitForEvent('download');
   await link.click();
   const result = await resultPromise;
-  expect(result.suggestedFilename()).toBe('synthetic_fkgost.docx');
+  expect(result.suggestedFilename()).toBe('synthetic_fkgost-R8.docx');
   await result.saveAs(output);
-  execFileSync('python3', ['-m', 'engine_py.fkgost.cli', 'format', input, expected]);
+  execFileSync('python3', ['-m', 'scripts.process', input, expected, '--backend', 'estimate']);
   execFileSync('python3', ['-m', 'tests.synthetic', '--semantic', output, expected]);
   execFileSync('python3', ['-m', 'engine_py.fkgost.cli', 'validate', input, output], { stdio: 'inherit' });
   expect(unexpected).toEqual([]);
@@ -48,16 +48,16 @@ test('format and download locally with CPython parity', async ({ page }, info) =
 test('reject invalid DOCX, cancel a job and retry successfully', async ({ page }, info) => {
   const input = fixture(info);
   await page.goto('/gost/');
-  await page.getByLabel('Документ Word').setInputFiles({
+  await page.getByLabel('Исходный документ').setInputFiles({
     name: 'damaged.docx', mimeType: 'application/octet-stream', buffer: Buffer.from('not a zip'),
   });
   await expect(page.getByRole('status')).toContainText('Не удалось прочитать ZIP-пакет DOCX', { timeout: 20_000 });
   await page.getByRole('button', { name: 'Убрать' }).click();
   let pending;
-  await page.route('**/runtime/pyodide.mjs', route => {
+  await page.route('**/runtime-0.27.0/pyodide.mjs', route => {
     pending = route;
   }, { times: 1 });
-  await page.getByLabel('Документ Word').setInputFiles(input);
+  await page.getByLabel('Исходный документ').setInputFiles(input);
   const cancel = page.getByRole('button', { name: 'Отменить' });
   await expect(cancel).toBeVisible();
   await cancel.click();

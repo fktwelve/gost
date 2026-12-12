@@ -37,10 +37,19 @@ export const bibliographicLabels: Record<string, string> = {
 };
 
 export const warningLabels: Record<string, string> = {
+  page_numbers_estimated: 'Номера страниц рассчитаны приближённо. В Word обновите содержание.',
+  table_continuation_needs_word_check: 'Проверьте фактический перенос длинной таблицы и подпись продолжения.',
+  floating_object_to_inline: 'Плавающие изображения и диаграммы переведены в поток документа.',
+  manual_toc_matched_to_headings: 'Ручное содержание заменено автоматическим.',
+  vertical_merge_height_approximate: 'Высота объединённых строк рассчитана приблизительно.',
+  math_height_approximate: 'Высота формул рассчитана приблизительно.',
+  floating_objects_not_measured: 'Есть плавающие объекты, размеры которых требуют проверки.',
+  caption_moved_above_table: 'Подпись таблицы перенесена над таблицей.',
   linked_workbook_preserved: 'Диаграмма связана с внешней книгой Excel. Связь и кэш сохранены, автообновление отключено.',
   external_hyperlinks: 'Внешние гиперссылки сохранены. Обращения к ним при обработке не выполнялись.',
   existing_cover_preserved: 'Исходный титульный лист сохранён.',
   first_footer_requires_review: 'Проверьте номер на первом листе. В исходнике был отдельный колонтитул.',
+  table_caption_generated_review_title: 'Движок добавил недостающую подпись по контексту. Проверьте её смысл.',
   table_caption_missing: 'Есть таблицы без номера и названия. Добавьте подписи в Word.',
   table_continuation_review: 'Длинная таблица может перейти на следующий лист. Проверьте подпись «Продолжение таблицы».',
   complex_table_preserved: 'Таблица со сложной структурой сохранена без изменения ширины.',

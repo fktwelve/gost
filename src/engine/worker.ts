@@ -7,16 +7,16 @@ const modules = import.meta.glob<string>('../../engine_py/fkgost/*.py', {
 let runtime: Promise<Awaited<ReturnType<typeof import('pyodide').loadPyodide>>> | undefined;
 
 async function initialize() {
-  const indexURL = new URL(import.meta.env.BASE_URL + 'runtime/', self.location.href).href;
+  const indexURL = new URL(import.meta.env.BASE_URL + 'runtime-0.27.0/', self.location.href).href;
   const { loadPyodide }: typeof import('pyodide') = await import(/* @vite-ignore */ indexURL + 'pyodide.mjs');
   const py = await loadPyodide({ indexURL });
-  py.FS.mkdir('/home/pyodide/fkgost');
+  py.FS.mkdirTree('/home/pyodide/fkgost');
   for (const [path, content] of Object.entries(modules)) {
     py.FS.writeFile('/home/pyodide/fkgost/' + path.split('/').pop(), content);
   }
   py.runPython(`
 import json
-from fkgost.pipeline import analyze, format_docx
+from fkgost.autonomous import analyze, format_docx
 from fkgost.opc import PackageError
 
 def fkgost_job(operation, source, profile, options):
@@ -40,6 +40,7 @@ function send(reply: Reply, transfer: ArrayBuffer[] = []) {
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const { jobId, type, bytes, options } = data;
   let initMs = 0;
+  let initialized = false;
   try {
     const start = performance.now();
     if (!runtime) {
@@ -50,6 +51,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       });
     }
     const py = await runtime;
+    initialized = true;
     initMs = performance.now() - start;
     send({ jobId, type: 'progress', phase: type });
     const job = py.globals.get('fkgost_job');
@@ -81,6 +83,8 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       job.destroy();
     }
   } catch {
-    send({ jobId, type: 'error', message: 'Не удалось обработать документ. Повторите попытку или выберите другой файл.' });
+    send({ jobId, type: 'error', message: initialized
+      ? 'Не удалось обработать документ. Повторите попытку или выберите другой файл.'
+      : 'Не удалось запустить обработчик Word. Перезагрузите страницу и повторите попытку.' });
   }
 };

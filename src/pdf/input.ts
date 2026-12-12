@@ -1,7 +1,9 @@
-import { getDocument, GlobalWorkerOptions, OPS } from 'pdfjs-dist';
-import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+import { getDocument, GlobalWorkerOptions, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy, PDFPageProxy, TextItem } from 'pdfjs-dist/types/src/display/api';
 import JSZip from 'jszip';
+import { ruledGrid } from './grid';
+import { singlePhoto } from './photo';
 
 GlobalWorkerOptions.workerSrc = workerUrl;
 const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
@@ -12,7 +14,8 @@ export async function openPdf(file: Blob, signal?: AbortSignal): Promise<{ docum
   const data = await file.arrayBuffer();
   signal?.throwIfAborted();
   const task = getDocument({
-    data, enableXfa: false, useWasm: false, maxImageSize: 24_000_000,
+    data, enableXfa: false, useWasm: false,
+    isOffscreenCanvasSupported: false, isImageDecoderSupported: false, maxImageSize: 24_000_000,
   });
   const stop = () => { void task.destroy().catch(() => undefined); };
   signal?.addEventListener('abort', stop, { once: true });
@@ -33,7 +36,7 @@ export async function drawPdf(page: PDFPageProxy, canvas: HTMLCanvasElement, max
   const viewport = page.getViewport({ scale: maxEdge / Math.max(base.width, base.height) });
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
-  const job = page.render({ canvas, viewport, background: '#ffffff' });
+  const job = page.render({ canvas, viewport, background: '#ffffff', intent: 'print' });
   const cancel = () => job.cancel();
   signal?.addEventListener('abort', cancel, { once: true });
   try {
@@ -46,7 +49,8 @@ export async function drawPdf(page: PDFPageProxy, canvas: HTMLCanvasElement, max
 
 type Line = { value: string; y: number; height: number; left: number; centered: boolean; bold: boolean; columnGap: boolean };
 type Paragraph = { label: string; heading: number; centered: boolean; bold: boolean };
-type Page = { paragraphs: Paragraph[]; jpeg?: Blob; width: number; height: number };
+type Grid = NonNullable<ReturnType<typeof ruledGrid>>;
+type Page = { paragraphs: Paragraph[]; table?: Grid; afterTable?: Paragraph[]; afterImage?: Paragraph[]; jpeg?: Blob; width: number; height: number };
 
 const imageOps = new Set<number>([
   OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject,
@@ -112,10 +116,10 @@ function xml(value: string) {
 }
 
 function imageXml(imageId: number, page: Page, pageBreak: boolean) {
-  const scale = Math.min(6_120_000 / page.width, 8_228_000 / page.height);
+  const scale = Math.min(6_120_000 / page.width, 8_228_000 / page.height, page.afterImage ? 6000 : Infinity);
   const cx = Math.floor(page.width * scale), cy = Math.floor(page.height * scale);
   return `<w:p><w:pPr><w:jc w:val="center"/>${pageBreak ? '<w:pageBreakBefore/>' : ''}</w:pPr><w:r><w:drawing>
-<wp:inline><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${imageId}" name="PDF page ${imageId}"/>
+<wp:inline><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${imageId}" name="PDF ${page.afterImage ? 'figure' : 'page'} ${imageId}"/>
 <a:graphic><a:graphicData uri="${drawing}picture"><pic:pic>
 <pic:nvPicPr><pic:cNvPr id="${imageId}" name="PDF page"/><pic:cNvPicPr/></pic:nvPicPr>
 <pic:blipFill><a:blip r:embed="rId${imageId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
@@ -136,20 +140,33 @@ async function makeWord(name: string, pages: Page[]) {
   const images: string[] = [];
   const breaks = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
   const blocks = pages.flatMap((page, index) => {
+    let image: string | undefined;
     if (page.jpeg) {
       const id = images.length + 1;
       archive.file(`word/media/pdf-page-${id}.jpg`, page.jpeg.arrayBuffer());
       images.push(`<Relationship Id="rId${id}" Type="${office}image" Target="media/pdf-page-${id}.jpg"/>`);
-      return imageXml(id, page, index > 0);
+      image = imageXml(id, page, index > 0 && !page.paragraphs.length);
+      if (!page.afterImage) return image;
     }
-    const paragraphs = page.paragraphs.map(({ label, heading, centered, bold }) => {
+    const renderParagraph = ({ label, heading, centered, bold }: Paragraph) => {
       const properties = [
         heading ? `<w:pStyle w:val="Heading${heading}"/>` : '',
         (heading || centered) ? '<w:jc w:val="center"/>' : '',
       ].join('');
       return `<w:p><w:pPr>${properties}</w:pPr><w:r>${heading || bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${xml(label)}</w:t></w:r></w:p>`;
-    });
-    return index === 0 ? paragraphs : [breaks, ...paragraphs];
+    };
+    const paragraphs = page.paragraphs.map(renderParagraph);
+    if (image) paragraphs.push(image, ...(page.afterImage ?? []).map(renderParagraph));
+    if (page.table) {
+      const { widths, rows } = page.table;
+      const grid = widths.map(width => `<w:gridCol w:w="${width}"/>`).join('');
+      const contents = rows.map(row => '<w:tr>' + row.map((label, index) =>
+        `<w:tc><w:tcPr><w:tcW w:w="${widths[index]}" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>${xml(label)}</w:t></w:r></w:p></w:tc>`
+      ).join('') + '</w:tr>').join('');
+      paragraphs.push(`<w:tbl><w:tblPr/><w:tblGrid>${grid}</w:tblGrid>${contents}</w:tbl>`);
+      paragraphs.push(...(page.afterTable ?? []).map(renderParagraph));
+    }
+    return index === 0 || (image && !page.paragraphs.length) ? paragraphs : [breaks, ...paragraphs];
   });
   if (images.length) archive.file('word/_rels/document.xml.rels', relationships(images.join('')));
   archive.file('word/document.xml', `<w:document xmlns:w="${office.replace('officeDocument/2006/relationships/', 'wordprocessingml/2006/main')}"
@@ -172,19 +189,52 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
       const page = await doc.getPage(number);
       const viewport = page.getViewport({ scale: 1 });
       const { items, styles } = await page.getTextContent();
-      const lines = linesFrom(items.filter((item): item is TextItem => 'str' in item), styles, viewport.width);
-      const ops = (await page.getOperatorList()).fnArray;
+      const textItems = items.filter((item): item is TextItem => 'str' in item);
+      const originalLines = linesFrom(textItems, styles, viewport.width);
+      // Remove only a centered, standalone physical page number near the bottom.
+      const lines = originalLines.filter(line => !(line.y < viewport.height * .075 && line.centered && line.value === String(number))); 
+      const operators = await page.getOperatorList();
+      const ops = operators.fnArray;
       const string = lines.map(line => line.value).join(' ');
       const contents = lines.slice(0, 4).some(line => /^Содержание\s*$/i.test(line.value))
         && lines.filter(line => /[.·]{3,}|…/.test(line.value)).length >= 2;
       keptContents ||= contents;
-      const complex = preservePages || contents || !/\p{L}{2}/u.test(string) || /[\ufffd\ue000-\uf8ff∫∑∆√]/u.test(string)
+      const table = !preservePages && !contents && !page.rotate && !ops.some(op => imageOps.has(op))
+        && !/[\ufffd\ue000-\uf8ff∫∑∆√]/u.test(string) ? ruledGrid(operators, textItems) : undefined;
+      const complex = preservePages || contents || page.rotate !== 0 || !/\p{L}{2}/u.test(string) || /[\ufffd\ue000-\uf8ff∫∑∆√]/u.test(string)
         || viewport.width > viewport.height || lines.filter(line => line.columnGap).length > 1
-        || ops.some(op => imageOps.has(op)) || ops.filter(op => op === OPS.constructPath).length > 6;
-      if (complex) {
+        || ops.some(op => imageOps.has(op)) || ops.includes(OPS.constructPath);
+      const photo = !preservePages && !contents && !page.rotate && /\p{L}{2}/u.test(string)
+        && !/[\ufffd\ue000-\uf8ff∫∑∆√]/u.test(string)
+        && ops.filter(op => imageOps.has(op)).length === 1 ? singlePhoto(operators) : undefined;
+      const outsidePhoto = photo && textItems.every(item => !item.str.trim() ||
+        item.transform[5] > photo.top || item.transform[5] + item.height < photo.bottom);
+      if (photo && outsidePhoto && photo.left >= 0 && photo.bottom >= 0 &&
+          photo.right <= viewport.width && photo.top <= viewport.height) {
+        const rendered = document.createElement('canvas');
+        await drawPdf(page, rendered, 1600, signal);
+        const scale = 1600 / Math.max(viewport.width, viewport.height);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.ceil((photo.right - photo.left) * scale);
+        canvas.height = Math.ceil((photo.top - photo.bottom) * scale);
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Не удалось подготовить рисунок PDF.');
+        context.drawImage(rendered, photo.left * scale, (viewport.height - photo.top) * scale,
+          canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+        rendered.width = rendered.height = 0;
+        const jpeg = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.96));
+        if (!jpeg) throw new Error('Не удалось сохранить рисунок PDF.');
+        pages.push({ jpeg, width: canvas.width, height: canvas.height,
+          paragraphs: paragraphsFrom(lines.filter(line => line.y > photo.top)),
+          afterImage: paragraphsFrom(lines.filter(line => line.y < photo.bottom)) });
+        canvas.width = canvas.height = 0;
+      } else if (table) {
+        pages.push({ table, paragraphs: paragraphsFrom(lines.filter(line => line.y > table.top)),
+          afterTable: paragraphsFrom(lines.filter(line => line.y < table.bottom)), width: viewport.width, height: viewport.height });
+      } else if (complex) {
         const canvas = document.createElement('canvas');
         await drawPdf(page, canvas, 1600, signal);
-        const jpeg = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+        const jpeg = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.96));
         if (!jpeg) throw new Error('Не удалось сохранить страницу PDF.');
         pages.push({ paragraphs: [], jpeg, width: canvas.width, height: canvas.height });
         canvas.width = canvas.height = 0;
@@ -195,7 +245,7 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
       page.cleanup();
       progress(number, doc.numPages);
     }
-    return { file: await makeWord(file.name, pages), pages: pages.length, images, keptContents };
+    return { file: await makeWord(file.name, pages), pages: pages.length, images, keptContents, tables: pages.filter(page => page.table).length };
   } finally {
     await close();
   }
