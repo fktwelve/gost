@@ -435,7 +435,7 @@ export default function App() {
             {preview && <Suspense fallback={<p className="note">Загружаем предпросмотр…</p>}>
               <WordPreview file={result.blob} fileName={result.name} charts={analysis?.inventory.charts ?? 0} />
             </Suspense>}
-            <p>Откройте копию в настольном Word и обновите поля{result.info.has_toc ? ', затем обновите оглавление целиком' : ''}.</p>
+            <p>После изменений в Word обновляйте поля вручную{result.info.has_toc ? ' через команду обновления оглавления' : ''}.</p>
             <Warnings warnings={result.info.warnings} />
           </div>}
         </section>

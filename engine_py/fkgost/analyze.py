@@ -121,7 +121,6 @@ def analyze_package(package):
     cover = find_cover(body)
     blocks_in_document = children(body)
     chapter = False
-    opening_heading = False
     for index, node in enumerate(blocks_in_document):
         role, level, confidence = classify(node, roles)
         if cover and index <= cover[0] and (node.namespaceURI, node.localName) == (W, "p"):
@@ -133,11 +132,9 @@ def analyze_package(package):
             if next_block is not None and (next_block.namespaceURI, next_block.localName) == (W, "tbl"):
                 role, level = "table_label", None
             else:
-                role, level = ("heading", 2) if chapter else (
-                    ("unnumbered_subheading", 2) if opening_heading else ("unnumbered_heading", 1)
-                )
-        if role == "unnumbered_heading":
-            opening_heading = True
+                role, level = "heading", 2 if chapter else 1
+                if level == 1:
+                    chapter = True
         blocks.append({"id": index, "kind": role, "level": level, "confidence": confidence,
                        "preview": text(node).strip()[:140]})
     dom = package.document

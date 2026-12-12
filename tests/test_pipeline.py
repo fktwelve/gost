@@ -118,3 +118,22 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(text(target), "(1, 2)")
         self.assertEqual(len(target.getElementsByTagNameNS(W, "instrText")), 2)
         self.assertEqual(len(target.getElementsByTagNameNS(W, "tab")), 2)
+
+    def test_toc_does_not_request_updates_and_uses_direct_indents(self):
+        from engine_py.fkgost.opc import Package, W, children, first
+        from engine_py.fkgost.word import rel_part, value
+        from tests.test_styles import input_with_paragraphs
+
+        source = input_with_paragraphs(
+            '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Основной раздел</w:t></w:r></w:p>'
+            '<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Подраздел</w:t></w:r></w:p>'
+        )
+        result = Package(format_docx(source, PROFILE)["bytes"])
+        settings = result.dom(rel_part(result, "settings")).documentElement
+        self.assertEqual(value(first(settings, W, "updateFields")), "0")
+        self.assertFalse(any(value(field, "dirty") for field in result.document.getElementsByTagNameNS(W, "fldChar")))
+        body = first(result.document.documentElement, W, "body")
+        rows = [node for node in children(body, W, "p") if children(node, W, "hyperlink")]
+        indents = [first(first(row, W, "pPr"), W, "ind") for row in rows]
+        self.assertEqual([value(ind, "left") for ind in indents], ["0", "709"])
+        self.assertEqual([value(ind, "firstLine") for ind in indents], ["0", "0"])

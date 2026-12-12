@@ -73,7 +73,7 @@ def add_toc(package, ids, depth):
         field = element(body, "p")
         body.insertBefore(field, anchor)
         assign(field, ids["TOC1"], keep_list=False)
-        for run in field_runs(field, f'TOC \\o "1-{depth}" \\h \\z \\u', dirty=True):
+        for run in field_runs(field, f'TOC \\o "1-{depth}" \\h \\z \\u'):
             field.appendChild(run)
     else:
         header = element(body, "p")
@@ -87,15 +87,16 @@ def add_toc(package, ids, depth):
         for level, label, name in entries:
             row = element(body, "p")
             body.insertBefore(row, anchor)
-            assign(row, ids[f"TOC{level}"], keep_list=False)
+            props = assign(row, ids[f"TOC{level}"], keep_list=False)
+            ensure(props, "ind", {"left": 0 if level == 1 else 709, "right": 0, "firstLine": 0})
             link = element(row, "hyperlink", {"anchor": name, "history": 1})
             link.appendChild(text_run(link, label, ids["FKCrossRef"]))
             row.appendChild(link)
             row.appendChild(tab_run(row))
-            for run in field_runs(row, f"PAGEREF {name}" + r" \h", dirty=True):
+            for run in field_runs(row, f"PAGEREF {name}" + r" \h"):
                 row.appendChild(run)
             rows.append(row)
-        start_runs = field_runs(rows[0], f'TOC \\o "1-{depth}" \\h \\z \\u', dirty=True)
+        start_runs = field_runs(rows[0], f'TOC \\o "1-{depth}" \\h \\z \\u')
         first_link = first(rows[0], W, "hyperlink")
         for run in start_runs[:-1]:
             rows[0].insertBefore(run, first_link)
@@ -112,7 +113,18 @@ def add_toc(package, ids, depth):
 
 def request_update(package):
     path, settings = related_xml(package, "settings", "settings", "settings")
-    ensure(settings.documentElement, "updateFields", {
-        "val": 0 if "linked_workbook_preserved" in package.warnings else 1,
-    })
+    ensure(settings.documentElement, "updateFields", {"val": 0})
+    for document in (package.document, *(dom for path, dom in package.xml.items()
+                                        if package.content_type(path).endswith(".footer+xml")
+                                        or path.startswith("word/footer"))):
+        for field in document.getElementsByTagNameNS(W, "fldChar"):
+            if field.hasAttributeNS(W, "dirty"):
+                field.removeAttributeNS(W, "dirty")
+        for field in document.getElementsByTagNameNS(W, "fldSimple"):
+            if field.hasAttributeNS(W, "dirty"):
+                field.removeAttributeNS(W, "dirty")
+    save(package, package.main, package.document)
+    for path, dom in list(package.xml.items()):
+        if path.startswith("word/footer"):
+            save(package, path, dom)
     save(package, path, settings)

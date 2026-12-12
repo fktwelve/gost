@@ -4,7 +4,7 @@ import re
 from .analyze import text
 from .opc import A, C, REL, W, WP, children, first
 from .styles import assign
-from .word import attr, element, ensure, save, value
+from .word import attr, element, ensure, remove, save, value
 
 PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 NUMBER = re.compile(r"^[−+–-]?\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:\s*[%°]|\s*[eе][−+–-]?\d+)?$")
@@ -100,6 +100,7 @@ def format_table(table, width, ids, warnings=None):
     borders = ensure(props, "tblBorders")
     for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
         ensure(borders, edge, {"val": "single", "sz": 4, "color": "000000"})
+    remove(props, "shd")
     ensure(props, "shd", {"val": "clear", "fill": "FFFFFF"})
     for column, size in zip(columns, sizes):
         attr(column, "w", size)
@@ -127,8 +128,18 @@ def format_table(table, width, ids, warnings=None):
     for row, cell, start, end in cells:
         props = ensure(cell, "tcPr")
         ensure(props, "tcW", {"type": "dxa", "w": sum(sizes[start:end])})
+        remove(props, "shd")
         ensure(props, "shd", {"val": "clear", "fill": "FFFFFF"})
         ensure(props, "vAlign", {"val": "center"})
+        for run in cell.getElementsByTagNameNS(W, "r"):
+            if not children(run, W, "t"):
+                continue
+            formatting = ensure(run, "rPr")
+            remove(formatting, "shd", "highlight")
+            ensure(formatting, "b", {"val": 0})
+            ensure(formatting, "bCs", {"val": 0})
+        for row_shading in children(ensure(row, "trPr"), W, "shd"):
+            row_shading.parentNode.removeChild(row_shading).unlink()
         row_props = first(row, W, "trPr")
         header = first(row_props, W, "tblHeader") if row_props is not None else None
         header = header is not None and value(header) not in {"0", "false", "off"}
@@ -255,4 +266,67 @@ def apply_objects(package, profile, ids, enabled=None):
                 emu = profile["object_width_emu"] if width == profile["object_width_twips"] else width * 635
                 if inline is None or not format_drawing(package, inline, emu):
                     package.warnings.append("unsupported_drawing_preserved")
+    save(package, package.main, package.document)
+
+
+def object_spacing(package, ids, enabled):
+    from .fields import has_field, text_run
+    from .references import plain_paragraph, replace_range
+    body = first(package.document.documentElement, W, "body")
+    blocks = children(body)
+    captions = {}
+    gap_after = set()
+    for index, node in enumerate(blocks):
+        if node.namespaceURI != W:
+            continue
+        if node.localName == "tbl" and "tables" in enabled:
+            gap_after.add(node)
+        if node.localName != "p":
+            continue
+        label = text(node)
+        caption = re.match(r"^\s*(Таблица|Рисунок)\s+(?:[А-ЯA-Z]\.)?\d+\b", label, re.I)
+        if caption:
+            table = caption.group(1).lower() == "таблица"
+            if ("tables" if table else "drawings") not in enabled:
+                continue
+            captions[node] = table, caption.end()
+        if "drawings" in enabled and node.getElementsByTagNameNS(W, "drawing"):
+            markers = node.getElementsByTagNameNS(WP, "docPr")
+            if markers and all(marker.getAttribute("name").startswith("PDF page ") for marker in markers):
+                continue
+            following = blocks[index + 1:index + 3]
+            attached = next((candidate for candidate in following if
+                             re.match(r"^\s*Рисунок\s+", text(candidate), re.I)), None)
+            gap_after.add(attached or node)
+    for node, (table, prefix_end) in captions.items():
+        props = assign(node, ids["FKTableCaption" if table else "FKFigureCaption"], keep_list=False)
+        ensure(props, "spacing", {"before": 0, "after": 0, "line": 240, "lineRule": "auto"})
+        ensure(props, "ind", {"left": 0, "right": 0, "firstLine": 0})
+        if table and not has_field(node, "SEQ") and plain_paragraph(node):
+            label = text(node)[:prefix_end]
+            replace_range(node, 0, prefix_end, [text_run(node, label, ids["FKCaptionLabel"])])
+        for run in node.getElementsByTagNameNS(W, "r"):
+            if not children(run, W, "t"):
+                continue
+            formatting = ensure(run, "rPr")
+            if value(first(formatting, W, "rStyle")) == ids["FKCaptionLabel"]:
+                continue
+            ensure(formatting, "b", {"val": 0})
+            ensure(formatting, "bCs", {"val": 0})
+    for node in blocks:
+        if node not in gap_after:
+            continue
+        following = node.nextSibling
+        while following is not None and following.nodeType != following.ELEMENT_NODE:
+            following = following.nextSibling
+        if (following is not None and (following.namespaceURI, following.localName) == (W, "p")
+                and not text(following).strip() and not any(
+                    following.getElementsByTagNameNS(W, tag)
+                    for tag in ("drawing", "sectPr", "br", "fldChar", "object")
+                ) and not following.getElementsByTagNameNS("http://schemas.openxmlformats.org/officeDocument/2006/math", "oMath")):
+            gap = following
+        else:
+            gap = body.insertBefore(element(body, "p"), following)
+        props = assign(gap, ids["FKBlank"], preserve_breaks=True)
+        ensure(props, "spacing", {"before": 0, "after": 0, "line": 240, "lineRule": "auto"})
     save(package, package.main, package.document)

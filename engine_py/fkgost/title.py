@@ -188,7 +188,7 @@ def pagination(package, ids, cover):
             para = element(footer.documentElement, "p")
             footer.documentElement.appendChild(para)
             assign(para, ids["FKPage"])
-            append_field(para, "PAGE", dirty=True)
+            append_field(para, "PAGE")
             save(package, inherited, footer)
         count = first(section, W, "pgNumType")
         if count is not None and count.hasAttributeNS(W, "start"):

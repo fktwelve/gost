@@ -24,14 +24,15 @@ class ParagraphStyle:
 
 def style_specs(profile):
     indent = profile["first_line_twips"]
+    heading_line = profile.get("heading_line", 360)
     specs = {
         "Normal": ParagraphStyle("Обычный", "both", indent, line=profile.get("body_line", 240)),
         "FKNoIndent": ParagraphStyle("Текст без отступа", "both"),
         "FKCenter": ParagraphStyle("Текст по центру", "center"),
         "FKLeft": ParagraphStyle("Текст слева", "left"),
         "FKRight": ParagraphStyle("Текст справа", "right"),
-        "FKUnnumbered": ParagraphStyle("Заголовок без номера", "center", bold=True, outline=0, keep_next=True, new_page=True),
-        "FKUnnumberedSub": ParagraphStyle("Подзаголовок без номера", "center", bold=True, outline=1, keep_next=True),
+        "FKUnnumbered": ParagraphStyle("Заголовок без номера", "center", line=heading_line, bold=True, outline=0, keep_next=True, new_page=True),
+        "FKUnnumberedSub": ParagraphStyle("Подзаголовок без номера", "center", line=heading_line, bold=True, outline=1, keep_next=True),
         "FKTitleUniversity": ParagraphStyle("Титульник - университет", "center", size=32, line=360),
         "FKTitleWork": ParagraphStyle("Титульник - вид работы", "center", line=360, bold=True),
         "FKTitleMain": ParagraphStyle("Титульник - основной", "center", line=360),
@@ -51,13 +52,13 @@ def style_specs(profile):
         "FKEquation": ParagraphStyle("Формула", "left"),
         "FKEquationExplanation": ParagraphStyle("Пояснение к формуле", "both"),
         "FKBibliography": ParagraphStyle("Список литературы", "both", indent),
-        "FKAppendix": ParagraphStyle("Приложение", "center", bold=True, outline=0, keep_next=True, new_page=True),
+        "FKAppendix": ParagraphStyle("Приложение", "center", line=heading_line, bold=True, outline=0, keep_next=True, new_page=True),
         "FKPage": ParagraphStyle("Номер страницы", "center"),
         "FKBlank": ParagraphStyle("Пустой абзац", "left"),
     }
     for level in range(1, 10):
         specs[f"Heading{level}"] = ParagraphStyle(
-            f"Заголовок {level}", "center", bold=True, outline=level - 1, keep_next=True, new_page=level == 1
+            f"Заголовок {level}", "center", line=heading_line, bold=True, outline=level - 1, keep_next=True, new_page=level == 1
         )
     for level in range(1, 4):
         specs[f"TOC{level}"] = ParagraphStyle(f"Содержание {level}", "left")
@@ -254,7 +255,7 @@ def strip_simple_prefix(node, prefix):
     if any(item.localName not in {"pPr", "r"} or item.namespaceURI != W for item in children(node)):
         return False
     runs = children(node, W, "r")
-    if any(item.localName not in {"rPr", "t"} or item.namespaceURI != W
+    if any(item.localName not in {"rPr", "t", "lastRenderedPageBreak"} or item.namespaceURI != W
            for run in runs for item in children(run)):
         return False
     remainder = len(prefix)
@@ -294,6 +295,8 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             if prefix and not strip_simple_prefix(node, prefix.group(1)):
                 remove(props, "numPr")
                 continue
+            for run in children(node, W, "r"):
+                remove(run, "lastRenderedPageBreak")
             if heading_num is None:
                 heading_num = numbering(package, "fkgost Headings", 9, ids)
             apply_number(props, heading_num, level - 1)

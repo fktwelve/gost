@@ -6,7 +6,7 @@ from .analyze import analyze_package, text
 from .bibliography import PREFIX, apply_bibliography, bibliography_review, locate_entries, review_entry
 from .fields import has_field
 from .integrity import require_text, validate
-from .objects import apply_objects
+from .objects import apply_objects, object_spacing
 from .opc import W, Package, PackageError, children, first
 from .references import apply_references, map_references, number_display_equations, plain_paragraph, public_links
 from .styles import apply_styles
@@ -104,6 +104,7 @@ def format_docx(source, profile, options=None):
         reference_text_changes(references, expected)
         for node, suffix in number_display_equations(package, ids).items():
             expected[node] += suffix
+    object_spacing(package, ids, enabled)
     require_text(paragraphs, expected)
     if options.get("bibliography", True):
         approvals = options.get("bibliography_approvals", {})
