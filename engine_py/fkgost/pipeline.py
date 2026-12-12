@@ -5,8 +5,8 @@ import re
 from .analyze import analyze_package, text
 from .bibliography import PREFIX, apply_bibliography, bibliography_review, locate_entries, review_entry
 from .fields import has_field
-from .integrity import require_text, validate
-from .objects import apply_objects, object_spacing
+from .integrity import table_semantics, require_text, validate
+from .objects import apply_objects, object_spacing, round_table_values
 from .opc import W, Package, PackageError, children, first
 from .references import apply_references, map_references, number_display_equations, plain_paragraph, public_links
 from .styles import apply_styles
@@ -99,6 +99,9 @@ def format_docx(source, profile, options=None):
     if enabled:
         apply_objects(package, profile, ids, enabled)
     require_text(paragraphs, expected)
+    if "tables" in enabled:
+        expected.update(round_table_values(package))
+    expected_tables = table_semantics(package.document)
     if options.get("references", True):
         apply_references(package, ids, references)
         reference_text_changes(references, expected)
@@ -136,7 +139,7 @@ def format_docx(source, profile, options=None):
         request_update(package)
     require_text(paragraphs, expected)
     output = package.write()
-    audit = validate(source, output, {"expected_text": text(package.document)})
+    audit = validate(source, output, {"expected_text": text(package.document), "expected_tables": expected_tables})
     if audit["status"] != "PASS":
         codes = ", ".join(item["rule_id"] for item in audit["checks"])
         raise PackageError("DOCX не прошёл контроль целостности (" + codes + ").")

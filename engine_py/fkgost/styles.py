@@ -40,12 +40,12 @@ def style_specs(profile):
         "FKTitleCity": ParagraphStyle("Титульник - город и год", "center", line=360),
         "FKTitleSpacer": ParagraphStyle("Титульник - компактный интервал", "center", size=4, line=40),
         "FKTitleBlank": ParagraphStyle("Титульник - пустой абзац", "center", line=360),
-        "FKTOCHeader": ParagraphStyle("Содержание - заголовок", "left", bold=True, keep_next=True),
-        "FKCellText": ParagraphStyle("Таблица - текст", "left"),
-        "FKCellNumber": ParagraphStyle("Таблица - числа", "center"),
-        "FKCellHeader": ParagraphStyle("Таблица - шапка", "center"),
-        "FKCellIndent": ParagraphStyle("Таблица - текст с отступом", "both", indent),
-        "FKCellNoIndent": ParagraphStyle("Таблица - текст без отступа", "both"),
+        "FKTOCHeader": ParagraphStyle("Содержание - заголовок", "left", line=360, bold=True, keep_next=True),
+        "FKCellText": ParagraphStyle("Таблица - текст", "center", size=24),
+        "FKCellNumber": ParagraphStyle("Таблица - числа", "center", size=24),
+        "FKCellHeader": ParagraphStyle("Таблица - шапка", "center", size=24),
+        "FKCellIndent": ParagraphStyle("Таблица - текст с отступом", "center", size=24),
+        "FKCellNoIndent": ParagraphStyle("Таблица - текст без отступа", "center", size=24),
         "FKTableCaption": ParagraphStyle("Название таблицы", "left", keep_next=True),
         "FKFigure": ParagraphStyle("Рисунок", "center", keep_next=True),
         "FKFigureCaption": ParagraphStyle("Подпись рисунка", "center"),
@@ -61,7 +61,7 @@ def style_specs(profile):
             f"Заголовок {level}", "center", line=heading_line, bold=True, outline=level - 1, keep_next=True, new_page=level == 1
         )
     for level in range(1, 4):
-        specs[f"TOC{level}"] = ParagraphStyle(f"Содержание {level}", "left")
+        specs[f"TOC{level}"] = ParagraphStyle(f"Содержание {level}", "left", line=360)
     return specs
 
 

@@ -138,6 +138,8 @@ def format_table(table, width, ids, warnings=None):
             remove(formatting, "shd", "highlight")
             ensure(formatting, "b", {"val": 0})
             ensure(formatting, "bCs", {"val": 0})
+            ensure(formatting, "sz", {"val": 24})
+            ensure(formatting, "szCs", {"val": 24})
         for row_shading in children(ensure(row, "trPr"), W, "shd"):
             row_shading.parentNode.removeChild(row_shading).unlink()
         row_props = first(row, W, "trPr")
@@ -153,6 +155,7 @@ def format_table(table, width, ids, warnings=None):
             else:
                 style = "FKCellText"
             props = assign(para, ids[style])
+            ensure(props, "jc", {"val": "center"})
             if keep_table:
                 ensure(props, "keepNext", {"val": int(row is not last_row)})
                 ensure(props, "keepLines", {"val": 1})
@@ -297,6 +300,13 @@ def object_spacing(package, ids, enabled):
             following = blocks[index + 1:index + 3]
             attached = next((candidate for candidate in following if
                              re.match(r"^\s*Рисунок\s+", text(candidate), re.I)), None)
+            if attached is not None and len(following) > 1 and following[1] is attached:
+                blank = following[0]
+                if (blank.localName == "p" and not text(blank).strip()
+                        and not any(blank.getElementsByTagNameNS(W, tag)
+                                    for tag in ("drawing", "sectPr", "br", "fldChar", "object"))):
+                    body.removeChild(blank)
+                    body.insertBefore(blank, attached.nextSibling)
             gap_after.add(attached or node)
     for node, (table, prefix_end) in captions.items():
         props = assign(node, ids["FKTableCaption" if table else "FKFigureCaption"], keep_list=False)
@@ -330,3 +340,32 @@ def object_spacing(package, ids, enabled):
         props = assign(gap, ids["FKBlank"], preserve_breaks=True)
         ensure(props, "spacing", {"before": 0, "after": 0, "line": 240, "lineRule": "auto"})
     save(package, package.main, package.document)
+
+def round_table_values(package):
+    from decimal import Decimal, ROUND_HALF_UP, localcontext
+    from .fields import text_run
+    from .references import plain_paragraph, replace_range
+
+    changed = {}
+    seen = set()
+    for cell in package.document.getElementsByTagNameNS(W, "tc"):
+        for paragraph in children(cell, W, "p"):
+            original = text(paragraph)
+            match = re.fullmatch(r"(\s*)([+−-]?[0-9]{1,24})([,.])([0-9]{1,24})(\s*)", original)
+            if not match or not plain_paragraph(paragraph) or paragraph in seen:
+                continue
+            before, integer, separator, fraction, after = match.groups()
+            with localcontext() as context:
+                context.prec = 52
+                number = Decimal(integer.replace("−", "-") + "." + fraction)
+                rounded = number.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+            result = before + format(rounded, "f").replace(".", separator) + after
+            if result != original:
+                run = text_run(paragraph, result)
+                props = ensure(run, "rPr")
+                for name, val in (("sz", 24), ("szCs", 24), ("b", 0), ("bCs", 0)):
+                    ensure(props, name, {"val": val})
+                replace_range(paragraph, 0, len(original), [run])
+                changed[paragraph] = result
+            seen.add(paragraph)
+    return changed

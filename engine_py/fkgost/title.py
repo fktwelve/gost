@@ -212,27 +212,7 @@ def pagination(package, ids, cover):
                     package.warnings.append("first_footer_requires_review")
             body = first(package.document.documentElement, W, "body")
             city = find_cover(body)
-            first_id = first_footer.getAttributeNS(REL[:-1], "id")
-            first_path = package.rels.get(package.main, {}).get(first_id, ("", "", True))[1]
-            if city and first_path and not has_field(package.dom(first_path), "PAGE"):
-                city_paragraph = city[1]
-                for run in children(city_paragraph, W, "r"):
-                    ensure(ensure(run, "rPr"), "vanish", {"val": 1})
-                props = ensure(city_paragraph, "pPr")
-                ensure(props, "spacing", {"before": 0, "after": 0, "line": 1, "lineRule": "exact"})
-                footer_doc = package.dom(first_path)
-                footer_paragraphs = children(footer_doc.documentElement, W, "p")
-                target = next((para for para in footer_paragraphs if CITY.fullmatch(text(para))), None)
-                if target is None:
-                    target = next((para for para in footer_paragraphs if not children(para)), None)
-                if target is None:
-                    target = footer_doc.documentElement.appendChild(element(footer_doc.documentElement, "p"))
-                assign(target, ids["FKTitleCity"])
-                from .references import replace_range
-                new = text(city_paragraph).strip()
-                if text(target):
-                    replace_range(target, 0, len(text(target)), [text_run(target, new)])
-                else:
-                    target.appendChild(text_run(target, new))
-                save(package, first_path, footer_doc)
+            if city:
+                props = ensure(city[1], "pPr")
+                ensure(props, "spacing", {"before": 850, "after": 0, "line": 240, "lineRule": "auto"})
     save(package, package.main, package.document)

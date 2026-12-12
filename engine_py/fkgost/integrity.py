@@ -115,7 +115,7 @@ def validate(before, after, plan=None):
             failures.add("changed_relationship")
     before_doc = source.document
     after_doc = out.document
-    if table_semantics(before_doc) != table_semantics(after_doc):
+    if plan.get("expected_tables", table_semantics(before_doc)) != table_semantics(after_doc):
         failures.add("changed_table_data")
     for ns, tag in [(M, "oMath"), (W, "drawing"), (W, "object"), (W, "footnoteReference"),
                     (W, "endnoteReference"), (W, "commentReference"), (W, "hyperlink")]:
