@@ -2,10 +2,19 @@
   "name": "Профиль Губкинского университета",
   "font": "Times New Roman",
   "font_half_points": 28,
-  "page_twips": [11906, 16838],
-  "margins_twips": {"left": 1417, "right": 850, "top": 1134, "bottom": 1134},
+  "page_twips": [
+    11906,
+    16838
+  ],
+  "margins_twips": {
+    "left": 1417,
+    "right": 850,
+    "top": 1134,
+    "bottom": 1134
+  },
   "first_line_twips": 709,
   "object_width_twips": 9638,
   "object_width_emu": 6120000,
-  "toc_depth": 2
+  "toc_depth": 2,
+  "body_line": 240
 }

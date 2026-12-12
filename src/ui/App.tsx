@@ -1,13 +1,18 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { DocumentWorker } from '../engine/client';
 import type { Analysis, ExportInfo, FormatOptions, Reply } from '../engine/protocol';
 import { bibliographicLabels, bibliographyFields, settings, sources, titleFields, warningLabels } from './options';
 
-type Phase = 'runtime' | 'analyze' | 'format' | null;
+const WordPreview = lazy(async () => ({ default: (await import('./Preview')).WordPreview }));
+const PdfPages = lazy(async () => ({ default: (await import('./Preview')).PdfPages }));
+const isPdf = (file: File) => /\.pdf$/i.test(file.name);
+
+type Phase = 'runtime' | 'analyze' | 'format' | 'pdf' | null;
 type Result = {
   url: string;
   name: string;
+  blob: Blob;
   info: ExportInfo;
   metrics: { processingMs: number; wasmBytes: number };
 };
@@ -15,6 +20,7 @@ type Setting = typeof settings[number][0];
 
 const labels = {
   runtime: 'Загружаем локальный обработчик…',
+  pdf: 'Читаем PDF…',
   analyze: 'Читаем структуру документа…',
   format: 'Оформляем документ и проверяем целостность…',
 };
@@ -27,6 +33,19 @@ function DocumentMark({ small = false }: { small?: boolean }) {
   return <span aria-hidden="true" className={small ? 'paper-mark small' : 'paper-mark'}>
     <i /><i /><i />
   </span>;
+}
+
+function PagePreview() {
+  return <div className="page-preview" aria-hidden="true">
+    <div className="page-shadow" />
+    <div className="page-sheet">
+      <span className="page-margin" />
+      <strong>Введение</strong>
+      <span className="page-lines"><i /><i /><i /><i /></span>
+      <span className="page-grid"><i /><i /><i /><i /><i /><i /></span>
+      <span className="page-number">1</span>
+    </div>
+  </div>;
 }
 
 function Warnings({ warnings }: { warnings: string[] }) {
@@ -43,6 +62,14 @@ export default function App() {
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
   const [dragging, setDragging] = useState(false);
+  const [pdfInfo, setPdfInfo] = useState<{ pages: number; images: number } | null>(null);
+  const [progress, setProgress] = useState('');
+  const [preview, setPreview] = useState(false);
+  const [inspectAll, setInspectAll] = useState(false);
+  const [reviewLimit, setReviewLimit] = useState(60);
+  const [sourcePreview, setSourcePreview] = useState(false);
+  const converted = useRef<File | null>(null);
+  const pdfJob = useRef<AbortController | null>(null);
   const [options, setOptions] = useState(baseSettings);
   const [titleEnabled, setTitleEnabled] = useState(false);
   const [existingYear, setExistingYear] = useState('');
@@ -67,6 +94,7 @@ export default function App() {
     const client = worker.current;
     return () => {
       client.stop();
+      pdfJob.current?.abort();
       cancelTimer();
       if (downloadUrl.current) URL.revokeObjectURL(downloadUrl.current);
     };
@@ -76,10 +104,12 @@ export default function App() {
     if (downloadUrl.current) URL.revokeObjectURL(downloadUrl.current);
     downloadUrl.current = '';
     setResult(null);
+    setPreview(false);
   }
 
   function cancel() {
     worker.current.stop();
+    pdfJob.current?.abort();
     cancelTimer();
     setPhase(null);
   }
@@ -88,6 +118,12 @@ export default function App() {
     cancel();
     clearResult();
     chosenFile.current = null;
+    converted.current = null;
+    setPdfInfo(null);
+    setProgress('');
+    setSourcePreview(false);
+    setInspectAll(false);
+    setReviewLimit(60);
     if (fileInput.current) fileInput.current.value = '';
     setFile(null);
     setAnalysis(null);
@@ -118,8 +154,8 @@ export default function App() {
       });
       const url = URL.createObjectURL(blob);
       downloadUrl.current = url;
-      const name = (chosenFile.current?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost.docx';
-      setResult({ url, name, info: message.info, metrics: message.measurements });
+      const name = (chosenFile.current?.name ?? 'Документ').replace(/\.(?:docx|pdf)$/i, '') + '_fkgost.docx';
+      setResult({ url, name, blob, info: message.info, metrics: message.measurements });
       worker.current.stop();
     }
   }
@@ -135,24 +171,63 @@ export default function App() {
     void worker.current.run(action, input, receive, format);
   }
 
+  async function analyzeFile(input: File, preservePages = false) {
+    if (!isPdf(input)) {
+      run('analyze', input);
+      return;
+    }
+    cancel();
+    clearResult();
+    setAnalysis(null);
+    setPdfInfo(null);
+    setError('');
+    setProgress('');
+    setPhase('pdf');
+    const control = new AbortController();
+    pdfJob.current = control;
+    phaseTimer.current = setTimeout(() => {
+      cancel();
+      setError('Чтение PDF заняло больше 90 секунд. Попробуйте разделить документ.');
+    }, 90_000);
+    try {
+      const { importPdf } = await import('../pdf/input');
+      const adapted = await importPdf(input, control.signal, (page, total) => setProgress(`Страница ${page} из ${total}`), preservePages);
+      if (control.signal.aborted) return;
+      converted.current = adapted.file;
+      setPdfInfo(adapted);
+      run('analyze', adapted.file);
+    } catch (issue) {
+      if (!control.signal.aborted) {
+        cancelTimer();
+        setPhase(null);
+        setError(issue instanceof Error ? issue.message : 'Не удалось прочитать PDF.');
+      }
+    }
+  }
+
   function pick(input?: File) {
     if (!input) return;
-    if (!input.name.toLowerCase().endsWith('.docx') || input.size === 0 || input.size > 20 * 1024 * 1024) {
-      setError('Выберите непустой документ .docx размером до 20 МБ.');
+    if (!/\.(?:docx|pdf)$/i.test(input.name) || input.size === 0 || input.size > 20 * 1024 * 1024) {
+      setError('Выберите непустой DOCX или PDF размером до 20 МБ.');
       return;
     }
     reset();
     chosenFile.current = input;
     setFile(input);
-    run('analyze', input);
+    void analyzeFile(input);
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!analysis || !file || phase) return;
     clearResult();
-    run('format', file, {
-      ...options, toc_depth: depth, source_digest: analysis.source_digest, overrides,
+    const word = isPdf(file) ? converted.current : file;
+    if (!word) return;
+    const hasHeadings = analysis.blocks.some(item => item.kind === 'heading' || item.kind === 'unnumbered_heading')
+      || Object.values(overrides).some(item => item.kind === 'heading' || item.kind === 'unnumbered_heading');
+    run('format', word, {
+      ...options, toc: options.toc && (!isPdf(file) || hasHeadings),
+      toc_depth: depth, source_digest: analysis.source_digest, overrides,
       title: titleEnabled && !analysis.existing_cover ? title : undefined,
       title_year: analysis.existing_cover && existingYear && !analysis.existing_cover.city_line.includes(existingYear)
         ? existingYear : undefined,
@@ -202,7 +277,10 @@ export default function App() {
     });
   }
 
-  const editable = analysis?.blocks.filter(block => ['candidate_heading', 'heading'].includes(block.kind)) ?? [];
+  const editable = analysis?.blocks.filter(block => block.preview && (
+    ['candidate_heading', 'heading', 'unnumbered_heading'].includes(block.kind)
+    || (inspectAll && block.kind === 'paragraph')
+  )) ?? [];
   const unresolved = analysis?.links.filter(link => link.state === 'review').length ?? 0;
   const formatHint = titleEnabled && !analysis?.existing_cover
     ? titleFields.some(([key]) => key !== 'detail' && !title[key]?.trim())
@@ -220,44 +298,61 @@ export default function App() {
     </header>
     <main>
       <section className="intro" aria-labelledby="main-heading">
-        <h1 id="main-heading">Оформление отчётов Word</h1>
-        <p>Примените согласованный профиль Губкинского университета к документу DOCX. Файл обрабатывается в браузере.</p>
+        <div className="intro-content">
+          <h1 id="main-heading">Оформление отчётов Word</h1>
+          <p>Настройте титульный лист, содержание и оформление по профилю Губкинского университета.</p>
+        </div>
+        <PagePreview />
       </section>
 
       <form className="workspace" onSubmit={submit}>
         <section className="card document" aria-labelledby="document-title">
           <div className="card-heading">
             <h2 id="document-title">Документ</h2>
-            <p>Формулы, таблицы и диаграммы сохраняются в редактируемом виде.</p>
+            <p>Загрузите исходный отчёт, чтобы проверить его структуру.</p>
           </div>
           <input ref={fileInput} className="assistive" id="word-file" type="file"
-            accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             onChange={event => pick(event.target.files?.[0])} aria-label="Документ Word" tabIndex={-1} />
           {!file ? <div className={`dropzone ${dragging ? 'dragging' : ''}`}
             onDragOver={event => { event.preventDefault(); setDragging(true); }}
             onDragLeave={() => setDragging(false)}
             onDrop={event => { event.preventDefault(); setDragging(false); pick(event.dataTransfer.files[0]); }}>
             <DocumentMark />
-            <strong>Перетащите DOCX сюда</strong>
-            <span>До 20 МБ</span>
+            <strong>Добавьте отчёт</strong>
+            <span>Перетащите DOCX или PDF сюда · до 20 МБ</span>
             <button type="button" className="button primary" onClick={() => fileInput.current?.click()}>
               Выбрать файл
             </button>
           </div> : <div className="file-summary">
             <DocumentMark small />
-            <div className="file-description"><strong>{file.name}</strong><span>Документ Word · {sizeLabel(file.size)}</span></div>
+            <div className="file-description"><strong>{file.name}</strong><span>{isPdf(file) ? 'PDF' : 'Документ Word'} · {sizeLabel(file.size)}</span></div>
             <button type="button" className="button quiet" onClick={reset}>Убрать</button>
           </div>}
 
           <div className="status" role="status" aria-live="polite">
-            {phase && <div className="progress"><span className="spinner" />{labels[phase]}
+            {phase && <div className="progress"><span className="spinner" />{labels[phase]} {phase === 'pdf' && progress}
               <button type="button" className="button quiet" onClick={cancel}>Отменить</button>
             </div>}
             {error && <p className="error">{error}</p>}
-            {file && !analysis && !phase && <button className="button secondary" type="button" onClick={() => run('analyze', file)}>
+            {file && !analysis && !phase && <button className="button secondary" type="button" onClick={() => void analyzeFile(file)}>
               Повторить анализ
             </button>}
           </div>
+
+          {file && isPdf(file) && <>
+            <div className="template-actions">
+              <button type="button" className="button secondary" onClick={() => setSourcePreview(value => !value)}>
+                {sourcePreview ? 'Скрыть исходник' : 'Предпросмотр исходного PDF'}
+              </button>
+              {pdfInfo && pdfInfo.images < pdfInfo.pages && !phase && <button type="button" className="button secondary"
+                onClick={() => void analyzeFile(file, true)}>Сохранить страницы как изображения</button>}
+            </div>
+            {sourcePreview && <Suspense fallback={<p className="note">Загружаем предпросмотр…</p>}><PdfPages file={file} /></Suspense>}
+            {pdfInfo && <p className="note">{pdfInfo.pages - pdfInfo.images} из {pdfInfo.pages} страниц подготовлены как редактируемый текст.
+              {pdfInfo.images > 0 && ` Страниц с сохранённой графикой или сканами: ${pdfInfo.images}. Проверьте перенесённый текст в предпросмотре.`}
+            </p>}
+          </>}
 
           {analysis && <>
             <div className="inventory" aria-label="Структура документа">
@@ -266,30 +361,42 @@ export default function App() {
             </div>
             <Warnings warnings={analysis.warnings} />
             {unresolved > 0 && <p className="note">Ссылки на объекты, требующие проверки: {unresolved}.</p>}
-            {editable.length > 0 && <details className="disclosure">
+            <details className="disclosure">
               <summary>Проверить заголовки <span>{editable.length}</span></summary>
+              <label className="toggle"><span>Показать обычные абзацы</span>
+                <input type="checkbox" checked={inspectAll} onChange={event => {
+                  setInspectAll(event.target.checked);
+                  setReviewLimit(60);
+                }} />
+              </label>
+              {!editable.length && <p className="note">Заголовки не распознаны. Откройте список абзацев и назначьте нужные уровни.</p>}
               <ul className="review-list">
-                {editable.slice(0, 100).map(block => <li key={block.id}>
+                {editable.slice(0, reviewLimit).map(block => <li key={block.id}>
                   <span>{block.preview}</span>
                   <select aria-label={`Тип блока ${block.id + 1}`}
-                    value={overrides[block.id] ? (overrides[block.id].kind === 'heading' ? String(overrides[block.id].level) : 'paragraph') : ''}
+                    value={overrides[block.id] ? (overrides[block.id].kind === 'heading' ? String(overrides[block.id].level) : overrides[block.id].kind) : ''}
                     onChange={event => {
                       const value = event.target.value;
                       setOverrides(current => {
                         const next = { ...current };
                         if (!value) delete next[block.id];
-                        else next[block.id] = value === 'paragraph' ? { kind: 'paragraph', level: 1 } : { kind: 'heading', level: Number(value) };
+                        else next[block.id] = ['paragraph', 'unnumbered_heading'].includes(value)
+                          ? { kind: value, level: 1 } : { kind: 'heading', level: Number(value) };
                         return next;
                       });
                     }}>
-                    <option value="">{block.kind === 'heading' ? `Уровень ${block.level} · из файла` : 'Проверить'}</option>
+                    <option value="">{block.kind === 'heading' ? `Уровень ${block.level} · из файла`
+                      : block.kind === 'unnumbered_heading' ? 'Заголовок без номера · из файла'
+                        : block.kind === 'paragraph' ? 'Абзац · из файла' : 'Проверить'}</option>
                     <option value="paragraph">Основной текст</option>
+                    <option value="unnumbered_heading">Заголовок без номера</option>
                     {[1, 2, 3].map(level => <option key={level} value={level}>Заголовок {level}</option>)}
                   </select>
                 </li>)}
               </ul>
-              {editable.length > 100 && <p className="note">Показаны первые 100 заголовков.</p>}
-            </details>}
+              {editable.length > reviewLimit && <button className="button quiet" type="button"
+                onClick={() => setReviewLimit(current => current + 60)}>Показать ещё абзацы</button>}
+            </details>
             {analysis.bibliography.length > 0 && options.bibliography && <details className="disclosure">
               <summary>Проверить список литературы <span>{analysis.bibliography.length}</span></summary>
               {analysis.bibliography.slice(0, 50).map(entry => <div className="source-entry" key={entry.id}>
@@ -318,7 +425,15 @@ export default function App() {
             data-processing-ms={Math.round(result.metrics.processingMs)}>
             <div className="output-heading"><span className="result-dot" aria-hidden="true">✓</span>
               <div><h3>Документ готов</h3><span>Целостность проверена</span></div></div>
-            <a className="button primary" href={result.url} download={result.name}>Скачать DOCX</a>
+            <div className="template-actions">
+              <a className="button primary" href={result.url} download={result.name}>Скачать DOCX</a>
+              <button className="button secondary" type="button" onClick={() => setPreview(value => !value)}>
+                {preview ? 'Скрыть предпросмотр' : 'Предпросмотр и PDF'}
+              </button>
+            </div>
+            {preview && <Suspense fallback={<p className="note">Загружаем предпросмотр…</p>}>
+              <WordPreview file={result.blob} fileName={result.name} charts={analysis?.inventory.charts ?? 0} />
+            </Suspense>}
             <p>Откройте копию в настольном Word и обновите поля{result.info.has_toc ? ', затем обновите оглавление целиком' : ''}.</p>
             <Warnings warnings={result.info.warnings} />
           </div>}
@@ -327,11 +442,12 @@ export default function App() {
         <aside className="card preferences" aria-labelledby="settings-title">
           <div className="card-heading">
             <h2 id="settings-title">Оформление</h2>
-            <p>Профиль Губкинского университета</p>
+            <p>Профиль по двум оформленным образцам</p>
           </div>
           <dl className="profile-spec">
             <div><dt>Страница</dt><dd>A4</dd></div>
             <div><dt>Основной текст</dt><dd>Times New Roman, 14 пт</dd></div>
+            <div><dt>Межстрочный интервал</dt><dd>Одинарный</dd></div>
             <div><dt>Поля слева / справа</dt><dd>25 / 15 мм</dd></div>
             <div><dt>Поля сверху / снизу</dt><dd>20 / 20 мм</dd></div>
           </dl>

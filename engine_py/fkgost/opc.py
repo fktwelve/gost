@@ -257,6 +257,18 @@ class Package:
     def content_type(self, path):
         return self.types.get(path, "")
 
+    def dormant_spreadsheet_link(self, source, ident, kind, uri):
+        if (kind != REL + "oleObject" or uri.scheme.lower() != "file"
+                or not unquote(uri.path).lower().endswith(".xlsx")
+                or not self.content_type(source).endswith(".chart+xml")):
+            return False
+        root = self.dom(source).documentElement
+        for data in children(root, C, "externalData"):
+            if data.getAttributeNS(REL[:-1], "id") == ident:
+                auto = first(data, C, "autoUpdate")
+                return auto is not None and auto.getAttribute("val") in {"0", "false"}
+        return False
+
     def _read_relationships(self):
         for path in self.parts:
             if not path.endswith(".rels"):
@@ -278,13 +290,18 @@ class Package:
                 external = mode == "External"
                 if external:
                     try:
-                        scheme = urlsplit(target).scheme.lower()
+                        uri = urlsplit(target)
+                        scheme = uri.scheme.lower()
                     except ValueError as exc:
                         raise PackageError("Некорректная внешняя ссылка.") from exc
-                    if kind != REL + "hyperlink" or scheme not in {"https", "http", "mailto"}:
-                        raise PackageError("DOCX содержит внешние связи помимо обычных гиперссылок.")
-                    if "external_hyperlinks" not in self.warnings:
-                        self.warnings.append("external_hyperlinks")
+                    if kind == REL + "hyperlink" and scheme in {"https", "http", "mailto"}:
+                        warning = "external_hyperlinks"
+                    elif self.dormant_spreadsheet_link(source, ident, kind, uri):
+                        warning = "linked_workbook_preserved"
+                    else:
+                        raise PackageError("DOCX содержит неподдерживаемые внешние связи.")
+                    if warning not in self.warnings:
+                        self.warnings.append(warning)
                 else:
                     target = target_path(source, target)
                     target = self.names.get(target, target)

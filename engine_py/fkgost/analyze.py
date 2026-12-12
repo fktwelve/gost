@@ -43,6 +43,24 @@ def named_roles(package):
     return roles
 
 
+def directly_centered_heading(node, content):
+    if not content or len(content) > 160 or content.endswith((".", "!", "?")):
+        return False
+    props = first(node, W, "pPr")
+    center = first(props, W, "jc") if props is not None else None
+    if center is None or center.getAttributeNS(W, "val") != "center":
+        return False
+    runs = [run for run in children(node, W, "r") if text(run).strip()]
+    if not runs:
+        return False
+    for run in runs:
+        props = first(run, W, "rPr")
+        flag = first(props, W, "b") if props is not None else None
+        if flag is None or flag.getAttributeNS(W, "val") in {"0", "false", "off"}:
+            return False
+    return True
+
+
 def classify(node, roles):
     if node.namespaceURI != W:
         return "unknown", None, 1
@@ -53,12 +71,17 @@ def classify(node, roles):
     if node.getElementsByTagNameNS(WP, "inline") or node.getElementsByTagNameNS(WP, "anchor"):
         return "picture", None, 1
     if node.getElementsByTagNameNS(M, "oMath"):
-        return "math", None, 1
+        return ("math" if not text(node).strip() or re.fullmatch(r"\s*\([А-ЯЁA-Z.0-9]+\)\s*", text(node), re.I)
+                else "paragraph"), None, 1
     style = paragraph_style(node)
     if style.startswith("FKTitle") or style.startswith("FK_FKTitle"):
         return "title", None, 1
     if style in {"FKTOCHeader", "FK_FKTOCHeader"} or re.fullmatch(r"(?:FK_)*TOC[1-9]", style):
         return "toc", None, 1
+    if style.startswith("FKTableCaption"):
+        return ("caption" if re.match(r"^\s*Таблица\s+\d", text(node), re.I) else "table_label"), None, 1
+    if style.startswith("FKUnnumbered"):
+        return "unnumbered_heading", 1, 1
     if style in {"FKBibliography", "FK_FKBibliography"}:
         return "bibliography", None, 1
     value = text(node).strip()
@@ -81,6 +104,9 @@ def classify(node, roles):
     props = first(node, W, "pPr")
     if props is not None and first(props, W, "numPr") is not None:
         return "list", None, 1
+    if directly_centered_heading(node, value):
+        prefix = re.match(r"^(\d{1,3}(?:\.\d{1,3})*)\.?(?=\s)", value)
+        return ("heading", prefix.group(1).count(".") + 1, 0.95) if prefix else ("display_heading", None, 0.9)
     if re.match(r"^\d+(?:\.\d+)+\.?\s+\S", value):
         return "candidate_heading", None, 0.6
     return "paragraph", None, 1
@@ -91,10 +117,20 @@ def analyze_package(package):
     body = first(package.document.documentElement, W, "body")
     blocks = []
     cover = find_cover(body)
-    for index, node in enumerate(children(body)):
+    blocks_in_document = children(body)
+    chapter = False
+    for index, node in enumerate(blocks_in_document):
         role, level, confidence = classify(node, roles)
         if cover and index <= cover[0] and (node.namespaceURI, node.localName) == (W, "p"):
             role, level, confidence = "title", None, 1
+        elif role == "heading" and level == 1:
+            chapter = True
+        elif role == "display_heading":
+            next_block = blocks_in_document[index + 1] if index + 1 < len(blocks_in_document) else None
+            if next_block is not None and (next_block.namespaceURI, next_block.localName) == (W, "tbl"):
+                role, level = "table_label", None
+            else:
+                role, level = ("heading", 2) if chapter else ("unnumbered_heading", 1)
         blocks.append({"id": index, "kind": role, "level": level, "confidence": confidence,
                        "preview": text(node).strip()[:140]})
     dom = package.document

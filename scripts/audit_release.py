@@ -12,15 +12,15 @@ ALLOW = {
 }
 FOLDERS = (
     r"engine_py/(?:spike\.py|fkgost/[a-z_]+\.py)",
-    r"src/(?:main\.tsx|engine/[a-z_]+\.ts|ui/[a-zA-Z_]+\.(?:tsx?|css))",
-    r"tests/(?:[a-z_]+\.py|browser(?:-bench)?\.spec\.js)",
+    r"src/(?:main\.tsx|(?:engine|pdf)/[a-z_]+\.ts|ui/[a-zA-Z_]+\.(?:tsx?|css))",
+    r"tests/(?:[a-z_]+\.py|browser(?:-bench|-pdf)?\.spec\.js)",
     r"scripts/(?:runtime\.mjs|test-wasm\.mjs|audit_release\.py|licenses/[A-Z0-9.\-]+\.txt)",
 )
 DISTRIBUTION = re.compile(
-    r"(?:index\.html|assets/(?:index|worker)-[\w-]+\.(?:js|css)|"
+    r"(?:index\.html|assets/(?:index|worker|Preview|docx-preview|input|export|pdf\.worker\.min)-[\w-]+\.(?:mjs|js|css)|"
     r"runtime/(?:pyodide\.mjs|pyodide\.asm\.mjs|pyodide\.asm\.wasm|"
     r"python_stdlib\.zip|pyodide-lock\.json)|"
-    r"licenses/(?:PYODIDE-MPL-2\.0|CPYTHON-LICENSE|REACT-LICENSE|REACT-DOM-LICENSE|NOTICE)\.txt)"
+    r"licenses/(?:PYODIDE-MPL-2\.0|CPYTHON-LICENSE|REACT-LICENSE|REACT-DOM-LICENSE|PDFJS-LICENSE|DOCX-PREVIEW-LICENSE|PDF-LIB-LICENSE|HTML-TO-IMAGE-LICENSE|JSZIP-LICENSE|NOTICE)\.txt)"
 )
 PRIVATE = re.compile(
     rb"(?:gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}|"

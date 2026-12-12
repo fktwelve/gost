@@ -103,3 +103,18 @@ class PackageTests(unittest.TestCase):
         )
         with self.assertRaises(PackageError):
             Package(replace(source, {path: xml}))
+
+    def test_dormant_chart_link_preserved_but_active_link_rejected(self):
+        source = sample()
+        path = "word/charts/_rels/chart1.xml.rels"
+        chart = "word/charts/chart1.xml"
+        bundle = parts(BytesIO(source))
+        relationship = bundle[path].replace(b'/package" Target="../embeddings/data.xlsx"',
+                                             b'/oleObject" Target="file:////synthetic/data.xlsx" TargetMode="External"')
+        linked = replace(source, {path: relationship})
+        package = Package(linked)
+        self.assertIn("linked_workbook_preserved", package.warnings)
+        self.assertEqual(parts(BytesIO(roundtrip(linked)))[path], relationship)
+        active = replace(linked, {chart: bundle[chart].replace(b'autoUpdate val="0"', b'autoUpdate val="1"')})
+        with self.assertRaises(PackageError):
+            Package(active)

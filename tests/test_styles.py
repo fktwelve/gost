@@ -29,7 +29,7 @@ class StyleTests(unittest.TestCase):
         normal = by_id["Normal"]
         props = first(normal, W, "pPr")
         self.assertEqual(value(first(props, W, "ind"), "firstLine"), "709")
-        self.assertEqual(value(first(props, W, "spacing"), "line"), "240")
+        self.assertEqual(value(first(props, W, "spacing"), "line"), str(PROFILE["body_line"]))
         self.assertEqual(value(first(first(normal, W, "rPr"), W, "sz")), "28")
         self.assertEqual(value(first(first(normal, W, "rPr"), W, "rFonts"), "ascii"), "Times New Roman")
         for level in range(1, 10):

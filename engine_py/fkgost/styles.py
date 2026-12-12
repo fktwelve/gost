@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import re
 
 from .analyze import analyze_package, text
-from .opc import W, children, first
+from .opc import M, W, children, first
 from .word import attr, element, ensure, insert, related_xml, remove, save, value
 
 
@@ -25,16 +25,18 @@ class ParagraphStyle:
 def style_specs(profile):
     indent = profile["first_line_twips"]
     specs = {
-        "Normal": ParagraphStyle("Обычный", "both", indent),
+        "Normal": ParagraphStyle("Обычный", "both", indent, line=profile.get("body_line", 240)),
         "FKNoIndent": ParagraphStyle("Текст без отступа", "both"),
         "FKCenter": ParagraphStyle("Текст по центру", "center"),
         "FKLeft": ParagraphStyle("Текст слева", "left"),
         "FKRight": ParagraphStyle("Текст справа", "right"),
         "FKUnnumbered": ParagraphStyle("Заголовок без номера", "center", bold=True, outline=0, keep_next=True),
         "FKTitleUniversity": ParagraphStyle("Титульник - университет", "center", size=32, line=360),
+        "FKTitleWork": ParagraphStyle("Титульник - вид работы", "center", line=360, bold=True),
         "FKTitleMain": ParagraphStyle("Титульник - основной", "center", line=360),
         "FKTitlePerson": ParagraphStyle("Титульник - исполнитель", "right", line=360),
         "FKTitleCity": ParagraphStyle("Титульник - город и год", "center", line=360),
+        "FKTitleSpacer": ParagraphStyle("Титульник - компактный интервал", "center", size=4, line=40),
         "FKTitleBlank": ParagraphStyle("Титульник - пустой абзац", "center", line=360),
         "FKTOCHeader": ParagraphStyle("Содержание - заголовок", "left", bold=True, keep_next=True),
         "FKCellText": ParagraphStyle("Таблица - текст", "left"),
@@ -155,7 +157,11 @@ class StyleManager:
             ppr = ensure(style, "pPr")
             para_props(ppr, spec)
             remove(ppr, "tabs")
+            if ident == "FKTitleSpacer":
+                ensure(ppr, "spacing", {"lineRule": "exact"})
             if ident.startswith("TOC"):
+                if int(ident[-1]) > 1:
+                    ensure(ppr, "ind", {"left": 210 * (int(ident[-1]) - 1)})
                 add_tab(ppr, width, "right", "dot")
             if ident in {"FKEquation", "FKTOCHeader"}:
                 add_tab(ppr, width // 2, "center")
@@ -279,7 +285,8 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
         if (node.namespaceURI, node.localName) != (W, "p") or not 1 <= level <= 9:
             continue
         if role == "heading":
-            props = assign(node, ids[f"Heading{level}"])
+            previous_is_toc = block["id"] > 0 and analysis["blocks"][block["id"] - 1]["kind"] == "toc"
+            props = assign(node, ids[f"Heading{level}"], preserve_breaks=previous_is_toc)
             prefix = re.match(r"^(\s*\d{1,3}(?:\.\d{1,3})*\.?\s+)(?=\S)", text(node))
             if prefix and not strip_simple_prefix(node, prefix.group(1)):
                 remove(props, "numPr")
@@ -289,12 +296,19 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             apply_number(props, heading_num, level - 1)
         elif role == "unnumbered_heading":
             assign(node, ids["FKUnnumbered"], keep_list=False)
+        elif role == "table_label":
+            assign(node, ids["FKTableCaption"], keep_list=False)
         elif role == "appendix":
             assign(node, ids["FKAppendix"], keep_list=False)
         elif role in {"paragraph", "blank"}:
             assign(node, ids["Normal" if role == "paragraph" else "FKBlank"])
-        elif role == "math" or (drawings and role in {"chart", "picture"}):
-            assign(node, ids["FKEquation" if role == "math" else "FKFigure"])
+        elif role == "math":
+            assign(node, ids["FKEquation"])
+            if node.getElementsByTagNameNS(M, "oMathPara"):
+                # The math paragraph owns its own centering. Do not indent its Word container.
+                assign(node, ids["FKCenter"])
+        elif drawings and role in {"chart", "picture"}:
+            assign(node, ids["Normal" if text(node).strip() else "FKFigure"])
         if role in {"paragraph", "heading", "unnumbered_heading", "appendix"}:
             for run in node.getElementsByTagNameNS(W, "r"):
                 if not children(run, W, "t"):
@@ -309,6 +323,6 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
         if value(size, "orient") != "landscape":
             attr(size, "w", profile["page_twips"][0])
             attr(size, "h", profile["page_twips"][1])
-        ensure(section, "pgMar", profile["margins_twips"])
+            ensure(section, "pgMar", profile["margins_twips"])
     save(package, package.main, package.document)
     return ids

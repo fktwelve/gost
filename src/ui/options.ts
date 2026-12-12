@@ -37,12 +37,14 @@ export const bibliographicLabels: Record<string, string> = {
 };
 
 export const warningLabels: Record<string, string> = {
+  linked_workbook_preserved: 'Диаграмма связана с внешней книгой Excel. Связь и кэш сохранены, автообновление отключено.',
   external_hyperlinks: 'Внешние гиперссылки сохранены. Обращения к ним при обработке не выполнялись.',
   existing_cover_preserved: 'Исходный титульный лист сохранён.',
   first_footer_requires_review: 'Проверьте номер на первом листе. В исходнике был отдельный колонтитул.',
   complex_table_preserved: 'Таблица со сложной структурой сохранена без изменения ширины.',
   unsupported_drawing_preserved: 'Один или несколько объектов требуют ручной настройки размеров.',
   ambiguous_references_preserved: 'Неоднозначные номера и ссылки сохранены. Проверьте их в Word.',
+  toc_no_headings: 'В документе не найдены заголовки для содержания. Назначьте уровни или проверьте структуру в Word.',
   manual_toc_preserved: 'Найдено ручное содержание. Оно сохранено для проверки в Word.',
   bibliography_complex_entry_preserved: 'Запись со сложным форматированием оставлена без изменений.',
   bibliography_missing_data: 'Для некоторых источников не хватает реквизитов. Исходный текст сохранён.',

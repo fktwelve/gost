@@ -103,6 +103,15 @@ def format_table(table, width, ids):
     ensure(props, "shd", {"val": "clear", "fill": "FFFFFF"})
     for column, size in zip(columns, sizes):
         attr(column, "w", size)
+    first_row = cells[0][0]
+    top_cells = [cell for row, cell, *_ in cells if row is first_row]
+    has_body_number = any(row is not first_row and NUMBER.fullmatch(text(cell).strip())
+                          for row, cell, *_ in cells)
+    explicit = first(first_row, W, "trPr")
+    existing_header = first(explicit, W, "tblHeader") if explicit is not None else None
+    if (existing_header is None and len(top_cells) > 1 and has_body_number
+            and all(text(cell).strip() and not NUMBER.fullmatch(text(cell).strip()) for cell in top_cells)):
+        ensure(ensure(first_row, "trPr"), "tblHeader", {"val": 1})
     for row, cell, start, end in cells:
         props = ensure(cell, "tcPr")
         ensure(props, "tcW", {"type": "dxa", "w": sum(sizes[start:end])})
@@ -218,6 +227,9 @@ def apply_objects(package, profile, ids, enabled=None):
             drawings = block.getElementsByTagNameNS(W, "drawing")
             for drawing in drawings:
                 inline = first(drawing, WP, "inline")
+                anchor = first(drawing, WP, "anchor")
+                if inline is None and anchor is not None and len(anchor.getElementsByTagNameNS(PIC, "pic")) == 1:
+                    inline = anchor
                 emu = profile["object_width_emu"] if width == profile["object_width_twips"] else width * 635
                 if inline is None or not format_drawing(package, inline, emu):
                     package.warnings.append("unsupported_drawing_preserved")

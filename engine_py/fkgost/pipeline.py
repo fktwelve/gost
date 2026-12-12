@@ -10,7 +10,7 @@ from .objects import apply_objects
 from .opc import W, Package, PackageError, children, first
 from .references import apply_references, map_references, plain_paragraph, public_links
 from .styles import apply_styles
-from .title import add_title, find_cover, pagination, update_title_year
+from .title import add_title, find_cover, format_existing_cover, normalize_institution, pagination, update_title_year
 from .toc import add_toc, request_update
 
 
@@ -115,6 +115,8 @@ def format_docx(source, profile, options=None):
         apply_bibliography(package, ids, bibliography, approvals)
     require_text(paragraphs, expected)
 
+    expected.update(normalize_institution(package))
+    format_existing_cover(package, ids)
     cover = add_title(package, ids, options.get("title"))
     if options.get("title_year"):
         change = update_title_year(package, options["title_year"])

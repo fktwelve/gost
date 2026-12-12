@@ -69,3 +69,36 @@ class PipelineTests(unittest.TestCase):
         result = format_docx(source, PROFILE, {"title_year": "2051"})
         checked = analyze(result["bytes"], PROFILE)
         self.assertEqual(checked["existing_cover"]["city_line"], "Москва, 2051")
+
+    def test_direct_headings_populate_native_toc_without_guessed_pages(self):
+        from engine_py.fkgost.analyze import text
+        from engine_py.fkgost.fields import has_field
+        from engine_py.fkgost.opc import Package, W
+        from tests.test_styles import input_with_paragraphs
+
+        source = input_with_paragraphs('''
+<w:p><w:pPr><w:jc w:val="center"/><w:pageBreakBefore/></w:pPr>
+<w:r><w:rPr><w:b/></w:rPr><w:t>1. Расчёт</w:t></w:r></w:p>
+<w:p><w:pPr><w:jc w:val="center"/><w:pageBreakBefore/></w:pPr>
+<w:r><w:rPr><w:b/></w:rPr><w:t>Этап расчёта</w:t></w:r></w:p>
+''')
+        analysis = analyze(source, PROFILE)
+        self.assertEqual([(item["kind"], item["level"]) for item in analysis["blocks"][:2]],
+                         [("heading", 1), ("heading", 2)])
+        output = format_docx(source, PROFILE)["bytes"]
+        document = Package(output).document
+        self.assertTrue(has_field(document, "TOC"))
+        links = document.getElementsByTagNameNS(W, "hyperlink")
+        self.assertEqual([text(link) for link in links], ["1. Расчёт", "1.1. Этап расчёта"])
+        self.assertTrue(has_field(document, "PAGEREF"))
+        self.assertEqual(len(document.getElementsByTagNameNS(W, "pageBreakBefore")), 1)
+        self.assertEqual(parts(BytesIO(format_docx(output, PROFILE)["bytes"])), parts(BytesIO(output)))
+
+    def test_chart_no_fill_normalized_without_changing_chart_data(self):
+        source = report()
+        path = "word/charts/chart1.xml"
+        chart = parts(BytesIO(source))[path].replace(
+            b'</c:plotArea>', b'<c:spPr><a:noFill xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"/></c:spPr></c:plotArea>'
+        )
+        output = format_docx(replace(source, {path: chart}), PROFILE)
+        self.assertEqual(output["audit"]["status"], "PASS")

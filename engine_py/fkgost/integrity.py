@@ -22,14 +22,17 @@ def fingerprint(node, exclude=None):
     return None
 
 
+CHART_PAINT = {"solidFill", "ln", "noFill", "gradFill", "blipFill", "pattFill", "grpFill"}
+
+
 def chart_styling(node):
     parent = node.parentNode
     if ((node.namespaceURI, node.localName) == (C, "spPr")
             and parent.namespaceURI == C and parent.localName in {"plotArea", "chartSpace"}):
-        return all(child.namespaceURI == A and child.localName in {"solidFill", "ln"}
-                   for child in children(node))
-    return (node.namespaceURI == A and node.localName in {"solidFill", "ln", "noFill", "gradFill",
-                                                          "blipFill", "pattFill", "grpFill"}
+        return not any(attr.namespaceURI != XMLNS for attr in node.attributes.values()) and all(
+            child.namespaceURI == A and child.localName in CHART_PAINT for child in children(node)
+        )
+    return (node.namespaceURI == A and node.localName in CHART_PAINT
             and parent.localName == "spPr" and parent.namespaceURI == C
             and parent.parentNode.localName in {"plotArea", "chartSpace"})
 
@@ -118,13 +121,18 @@ def validate(before, after, plan=None):
                     (W, "endnoteReference"), (W, "commentReference"), (W, "hyperlink")]:
         old = before_doc.getElementsByTagNameNS(ns, tag)
         new = after_doc.getElementsByTagNameNS(ns, tag)
-        if len(old) != len(new):
+        if (ns, tag) == (W, "hyperlink"):
+            old_links = [node for node in old if not value(node, "anchor").startswith("fk_toc_")]
+            new_links = [node for node in new if not value(node, "anchor").startswith("fk_toc_")]
+        else:
+            old_links, new_links = old, new
+        if len(old_links) != len(new_links):
             failures.add("changed_object_count")
         if ns == M and list(map(fingerprint, old)) != list(map(fingerprint, new)):
             failures.add("changed_math")
         if (ns, tag) == (W, "hyperlink"):
             link_attrs = lambda element: (element.getAttributeNS(REL[:-1], "id"), value(element, "anchor"))
-            if list(map(link_attrs, old)) != list(map(link_attrs, new)):
+            if list(map(link_attrs, old_links)) != list(map(link_attrs, new_links)):
                 failures.add("changed_hyperlink")
     for path in source.parts:
         if source.content_type(path).endswith(".chart+xml") and path in out.parts:

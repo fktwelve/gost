@@ -6,7 +6,7 @@ from .analyze import CITY, find_cover, text
 from .fields import append_field, has_field, text_run
 from .opc import REL, W, PackageError, children, first
 from .styles import assign
-from .word import add_related_xml, attr, element, ensure, insert, save, value
+from .word import add_related_xml, attr, element, ensure, insert, remove, save, value
 
 MINISTRY = "МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ РОССИЙСКОЙ ФЕДЕРАЦИИ"
 UNIVERSITY = (
@@ -52,7 +52,8 @@ def add_title(package, ids, data):
     if clean["detail"]:
         main.append(f'({clean["detail"]})')
     people = ["Выполнил:", "студент группы " + clean["group"], clean["student"], "Проверил:", clean["reviewer"]]
-    rows = [*university, blank, *(("FKTitleMain", item) for item in main), *[blank] * 3,
+    rows = [*university, blank, *(("FKTitleWork" if index == 4 else "FKTitleMain", item)
+                                   for index, item in enumerate(main)), *[blank] * 3,
             *(("FKTitlePerson", item) for item in people), *[blank] * 3, ("FKTitleCity", "Москва, " + year)]
     anchor = body.firstChild
     following = next(iter(children(body)), None)
@@ -67,6 +68,76 @@ def add_title(package, ids, data):
         body.insertBefore(following, next((node for node in children(body) if node.localName != "p"), None))
     ensure(ensure(following, "pPr"), "pageBreakBefore", {"val": 1})
     return True
+
+
+def normalize_institution(package):
+    """Expand well-known cover boilerplate without copying data from a template."""
+    from .references import plain_paragraph, replace_range
+    body = first(package.document.documentElement, W, "body")
+    cover = find_cover(body)
+    if not cover:
+        return {}
+    opening = children(body)[:3]
+    if len(opening) != 3 or any(node.localName != "p" for node in opening):
+        return {}
+    ministry, university, continuation = map(text, opening)
+    patch = {}
+    if (re.fullmatch(r"МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ РФ", ministry.strip(), re.I)
+            and plain_paragraph(opening[0])):
+        patch[opening[0]] = MINISTRY
+    combined = " ".join((university + " " + continuation).upper().split())
+    if (combined.startswith("РОССИЙСКИЙ ГОСУДАРСТВЕННЫЙ УНИВЕРСИТЕТ НЕФТИ И ГАЗА")
+            and "НАЦИОНАЛЬНЫЙ ИССЛЕДОВАТЕЛЬСКИЙ УНИВЕРСИТЕТ" in combined and "ГУБКИНА" in combined
+            and all(plain_paragraph(node) for node in opening[1:])):
+        patch[opening[1]] = UNIVERSITY
+        patch[opening[2]] = ""
+    for node, content in patch.items():
+        replace_range(node, 0, len(text(node)), [text_run(node, content)] if content else [])
+    return patch
+
+
+def format_existing_cover(package, ids):
+    body = first(package.document.documentElement, W, "body")
+    cover = find_cover(body)
+    if not cover:
+        return
+    blocks = children(body)[:cover[0] + 1]
+    if blocks and text(blocks[0]) == MINISTRY:
+        props = first(blocks[0], W, "pPr")
+        if props is not None and value(first(props, W, "pStyle")) == ids["FKTitleUniversity"]:
+            return
+    blank_run = 0
+    for index, node in enumerate(blocks):
+        if (node.namespaceURI, node.localName) != (W, "p"):
+            continue
+        para = text(node).strip()
+        props = first(node, W, "pPr")
+        alignment = value(first(props, W, "jc")) if props is not None else ""
+        existing = value(first(props, W, "pStyle")) if props is not None else ""
+        if existing.startswith("FKTitle") and existing not in {ids["FKTitleBlank"], ids["FKTitleSpacer"]}:
+            blank_run = 0
+            continue
+        if index == cover[0]:
+            key = "FKTitleCity"
+        elif not para and not any(child.localName not in {"pPr", "r"} for child in children(node)):
+            blank_run += 1
+            key = "FKTitleBlank" if blank_run <= (1 if index < 12 else 3) else "FKTitleSpacer"
+        elif alignment == "right":
+            key = "FKTitlePerson"
+        elif index < 3 and para.upper() == para:
+            key = "FKTitleUniversity"
+        elif re.match(r"^(?:домашнее задание|расч[её]тное задание|лабораторная работа|практическая работа|курсовая работа)\b", para, re.I):
+            key = "FKTitleWork"
+        else:
+            key = "FKTitleMain"
+        if para:
+            blank_run = 0
+        props = assign(node, ids[key], keep_list=False, preserve_breaks=False)
+        remove(props, "tabs", "rPr")
+        for run in children(node, W, "r"):
+            rpr = first(run, W, "rPr")
+            if rpr is not None:
+                remove(rpr, "rFonts", "sz", "szCs", "color", "b", "bCs", "i", "iCs")
 
 
 def update_title_year(package, year):

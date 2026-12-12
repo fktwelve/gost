@@ -47,7 +47,7 @@ class ReferencesTests(unittest.TestCase):
         self.assertEqual(sum("SEQ" in code for code in codes), 3)
         self.assertEqual(sum("REF" in code for code in codes), 3)
         self.assertIn(r' TOC \o "1-2" \h \z \u ', codes)
-        self.assertIn("Содержаниестр.", contents)
+        self.assertNotIn("Содержаниестр.", contents)  # No headings: do not generate a blank contents page.
         self.assertEqual(len(package.document.getElementsByTagNameNS(W, "bookmarkStart")), 3)
         self.assertEqual(len(package.document.getElementsByTagNameNS(W, "bookmarkEnd")), 3)
         names = {value(item, "name") for item in package.document.getElementsByTagNameNS(W, "bookmarkStart")}
