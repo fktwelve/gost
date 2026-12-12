@@ -164,6 +164,7 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
   const { document: doc, close } = await openPdf(file, signal);
   const pages: Page[] = [];
   let images = 0;
+  let keptContents = false;
   try {
     if (doc.numPages > 60) throw new Error('Сейчас поддерживается до 60 страниц PDF. Разделите файл на части.');
     for (let number = 1; number <= doc.numPages; number++) {
@@ -174,7 +175,10 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
       const lines = linesFrom(items.filter((item): item is TextItem => 'str' in item), styles, viewport.width);
       const ops = (await page.getOperatorList()).fnArray;
       const string = lines.map(line => line.value).join(' ');
-      const complex = preservePages || !/\p{L}{2}/u.test(string) || /[\ufffd\ue000-\uf8ff∫∑∆√]/u.test(string)
+      const contents = lines.slice(0, 4).some(line => /^Содержание\s*$/i.test(line.value))
+        && lines.filter(line => /[.·]{3,}|…/.test(line.value)).length >= 2;
+      keptContents ||= contents;
+      const complex = preservePages || contents || !/\p{L}{2}/u.test(string) || /[\ufffd\ue000-\uf8ff∫∑∆√]/u.test(string)
         || viewport.width > viewport.height || lines.filter(line => line.columnGap).length > 1
         || ops.some(op => imageOps.has(op)) || ops.filter(op => op === OPS.constructPath).length > 6;
       if (complex) {
@@ -191,7 +195,7 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
       page.cleanup();
       progress(number, doc.numPages);
     }
-    return { file: await makeWord(file.name, pages), pages: pages.length, images };
+    return { file: await makeWord(file.name, pages), pages: pages.length, images, keptContents };
   } finally {
     await close();
   }

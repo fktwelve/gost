@@ -62,7 +62,7 @@ export default function App() {
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [pdfInfo, setPdfInfo] = useState<{ pages: number; images: number } | null>(null);
+  const [pdfInfo, setPdfInfo] = useState<{ pages: number; images: number; keptContents: boolean } | null>(null);
   const [progress, setProgress] = useState('');
   const [preview, setPreview] = useState(false);
   const [inspectAll, setInspectAll] = useState(false);
@@ -226,7 +226,7 @@ export default function App() {
     const hasHeadings = analysis.blocks.some(item => item.kind === 'heading' || item.kind === 'unnumbered_heading')
       || Object.values(overrides).some(item => item.kind === 'heading' || item.kind === 'unnumbered_heading');
     run('format', word, {
-      ...options, toc: options.toc && (!isPdf(file) || hasHeadings),
+      ...options, toc: options.toc && (!isPdf(file) || (hasHeadings && !pdfInfo?.keptContents)),
       toc_depth: depth, source_digest: analysis.source_digest, overrides,
       title: titleEnabled && !analysis.existing_cover ? title : undefined,
       title_year: analysis.existing_cover && existingYear && !analysis.existing_cover.city_line.includes(existingYear)
@@ -352,6 +352,7 @@ export default function App() {
             {pdfInfo && <p className="note">{pdfInfo.pages - pdfInfo.images} из {pdfInfo.pages} страниц подготовлены как редактируемый текст.
               {pdfInfo.images > 0 && ` Страниц с сохранённой графикой или сканами: ${pdfInfo.images}. Проверьте перенесённый текст в предпросмотре.`}
             </p>}
+            {pdfInfo?.keptContents && <p className="note">Страница содержания сохранена из PDF. Проверьте номера страниц после переноса.</p>}
           </>}
 
           {analysis && <>

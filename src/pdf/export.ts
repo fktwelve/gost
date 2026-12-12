@@ -17,13 +17,20 @@ function containsContent(canvas: HTMLCanvasElement, from: number, to: number) {
   if (!context) return true;
   const width = canvas.width;
   const raster = context.getImageData(0, from, width, to - from).data;
+  let rows = 0;
   for (let y = 0; y < to - from; y += 2) {
-    let count = 0;
+    let count = 0, segments = 0;
+    let active = false;
     for (let x = 20; x < width - 20; x += 2) {
       const offset = (y * width + x) * 4;
-      if (raster[offset + 3] && Math.min(raster[offset], raster[offset + 1], raster[offset + 2]) < 215) count++;
+      const marked = raster[offset + 3] && Math.min(raster[offset], raster[offset + 1], raster[offset + 2]) < 215;
+      if (marked) {
+        count++;
+        if (!active) segments++;
+      }
+      active = Boolean(marked);
     }
-    if (count > 5 && count < width * 0.39) return true;
+    if (count > 5 && (segments > 2 || count < 0.12 * width) && ++rows > 2) return true;
   }
   return false;
 }
@@ -69,8 +76,10 @@ export async function exportPdf(preview: HTMLElement, signal: AbortSignal) {
     let offset = 0;
     while (offset < canvas.height) {
       signal.throwIfAborted();
-      if (offset > 0 && canvas.height - offset < padding * 2.5
-          && !containsContent(canvas, offset, canvas.height)) break;
+      if (offset > 0 && !containsContent(canvas, offset, Math.min(canvas.height, offset + slot))) {
+        offset += slot;
+        continue;
+      }
       if (document.getPageCount() >= 100) throw new Error('PDF превысил 100 страниц.');
       const inset = offset > 0 ? padding : 0;
       const available = slot - inset;
