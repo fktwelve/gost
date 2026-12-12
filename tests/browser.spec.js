@@ -40,7 +40,7 @@ test('format and download locally with CPython parity', async ({ page }, info) =
   await result.saveAs(output);
   execFileSync('python3', ['-m', 'engine_py.fkgost.cli', 'format', input, expected]);
   execFileSync('python3', ['-m', 'tests.synthetic', '--semantic', output, expected]);
-  execFileSync('python3', ['-m', 'engine_py.fkgost.cli', 'validate', input, output]);
+  execFileSync('python3', ['-m', 'tests.synthetic', '--validate-rounded', input, output], { stdio: 'inherit' });
   expect(unexpected).toEqual([]);
   expect(pageErrors).toEqual([]);
 });

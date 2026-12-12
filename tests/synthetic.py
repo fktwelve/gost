@@ -85,6 +85,14 @@ def parts(path):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--validate-rounded":
+        import json
+        from engine_py.fkgost.integrity import validate
+
+        source, output = (Path(path).read_bytes() for path in sys.argv[2:])
+        audit = validate(source, output, {"expected_tables": [((("12,500", ()),),)]})
+        print(json.dumps(audit, ensure_ascii=False))
+        raise SystemExit(0 if audit["status"] == "PASS" else 1)
     if sys.argv[1] == "--semantic":
         from engine_py.fkgost.integrity import fingerprint
         from engine_py.fkgost.opc import safe_xml

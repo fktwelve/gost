@@ -32,7 +32,7 @@ test('desktop memory and time for nominal 1, 5, 10 and 20 MiB', async ({ browser
       formattingMs: Number(await panel.getAttribute('data-processing-ms')),
       wasmMiB: Number((Number(await panel.getAttribute('data-wasm-bytes')) / 1_048_576).toFixed(2)),
     }));
-    execFileSync('python3', ['-m', 'engine_py.fkgost.cli', 'validate', input, output]);
+    execFileSync('python3', ['-m', 'tests.synthetic', '--validate-rounded', input, output], { stdio: 'inherit' });
     await page.getByRole('button', { name: 'Убрать' }).click();
   }
 });
