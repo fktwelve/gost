@@ -1,0 +1,310 @@
+"""Validated, in-memory access to Office Open XML packages."""
+from copy import copy
+from dataclasses import dataclass
+from io import BytesIO
+import posixpath
+import re
+from urllib.parse import unquote, urlsplit
+from xml.dom import minidom
+from xml.parsers import expat
+from zlib import error as ZlibError
+from zipfile import BadZipFile, ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
+
+MIB = 1024 * 1024
+PKG = "http://schemas.openxmlformats.org/package/2006/"
+REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+WP = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"
+A = "http://schemas.openxmlformats.org/drawingml/2006/main"
+WORD_MAIN = "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+
+
+class PackageError(ValueError):
+    """Invalid or unsupported input, safe to show to the user."""
+
+
+@dataclass(frozen=True)
+class Limits:
+    archive: int = 20 * MIB
+    expanded: int = 100 * MIB
+    entries: int = 5000
+    member: int = 40 * MIB
+    xml: int = 20 * MIB
+    ratio: int = 250
+    depth: int = 128
+    nodes: int = 300_000
+
+
+def children(node, ns=None, name=None):
+    return [child for child in node.childNodes if child.nodeType == child.ELEMENT_NODE
+            and (ns is None or child.namespaceURI == ns)
+            and (name is None or child.localName == name)]
+
+
+def first(node, ns, name):
+    return next(iter(children(node, ns, name)), None)
+
+
+def safe_xml(data, limits=Limits()):
+    if len(data) > limits.xml:
+        raise PackageError("Слишком большой XML внутри документа.")
+    parser = expat.ParserCreate(namespace_separator=" ")
+    depth = count = 0
+
+    def start(_name, attributes):
+        nonlocal depth, count
+        depth += 1
+        count += 1 + len(attributes)
+        if depth > limits.depth or count > limits.nodes:
+            raise PackageError("Превышен лимит сложности XML.")
+
+    def end(_name):
+        nonlocal depth
+        depth -= 1
+
+    def forbidden(*_args):
+        raise PackageError("DTD и внешние сущности в XML не поддерживаются.")
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.StartDoctypeDeclHandler = forbidden
+    parser.ExternalEntityRefHandler = forbidden
+    try:
+        parser.Parse(data, True)
+        return minidom.parseString(data)
+    except expat.ExpatError as exc:
+        raise PackageError("Одна из XML-частей документа повреждена.") from exc
+
+
+def file_name(name):
+    decoded = unquote(name)
+    if (not decoded or decoded.startswith("/") or "\\" in decoded or ":" in decoded
+            or any(ord(char) < 32 for char in decoded)
+            or any(piece in {"", ".", ".."} for piece in decoded.rstrip("/").split("/"))):
+        raise PackageError("Недопустимый путь внутри DOCX.")
+    return decoded
+
+
+def rel_path(source):
+    if not source:
+        return "_rels/.rels"
+    folder, base = posixpath.split(source)
+    return posixpath.join(folder, "_rels", base + ".rels")
+
+
+def rel_source(path):
+    if path == "_rels/.rels":
+        return ""
+    folder, name = posixpath.split(path)
+    if posixpath.basename(folder) != "_rels" or name == ".rels":
+        raise PackageError("Некорректное расположение связей в DOCX.")
+    return posixpath.join(posixpath.dirname(folder), name[:-5])
+
+
+def target_path(source, target):
+    try:
+        uri = urlsplit(target)
+    except ValueError as exc:
+        raise PackageError("Некорректный адрес связи внутри DOCX.") from exc
+    if uri.scheme or uri.netloc or uri.query:
+        raise PackageError("Некорректный адрес внутренней связи DOCX.")
+    path = unquote(uri.path)
+    joined = path[1:] if path.startswith("/") else posixpath.join(posixpath.dirname(source), path)
+    result = posixpath.normpath(joined) if path else source
+    return file_name(result)
+
+
+ACTIVE_FIELD = re.compile(r"^\s*(?:DDE(?:AUTO)?|INCLUDETEXT|INCLUDEPICTURE|LINK|DATABASE|IMPORT|RD)\b", re.I)
+
+
+def reject_active_fields(dom):
+    def check(instruction):
+        if ACTIVE_FIELD.match(instruction):
+            raise PackageError("DOCX содержит поле Word с подключением к внешнему источнику.")
+
+    stack = []
+    for node in dom.getElementsByTagNameNS(W, "*"):
+        if node.localName in {"mailMerge", "altChunk"}:
+            raise PackageError("Документы с подключаемым содержимым Word не поддерживаются.")
+        if node.localName == "fldSimple":
+            check(node.getAttributeNS(W, "instr"))
+        elif node.localName == "fldChar":
+            kind = node.getAttributeNS(W, "fldCharType")
+            if kind == "begin":
+                stack.append([])
+            elif kind in {"separate", "end"} and stack:
+                check("".join(stack[-1]))
+                if kind == "end":
+                    stack.pop()
+                else:
+                    stack[-1].clear()
+        elif node.localName == "instrText":
+            fragment = "".join(child.data for child in node.childNodes if child.nodeType == child.TEXT_NODE)
+            if stack:
+                stack[-1].append(fragment)
+            else:
+                check(fragment)
+    for partial in stack:
+        check("".join(partial))
+
+
+class Package:
+    def __init__(self, source, limits=Limits()):
+        if len(source) > limits.archive:
+            raise PackageError("Размер DOCX превышает 20 МиБ.")
+        self.parts = {}
+        self.info = {}
+        self.names = {}
+        self.changed = {}
+        self.xml = {}
+        self.types = {}
+        self.rels = {}
+        self.warnings = []
+        self.limits = limits
+        self._zip(source)
+        self._read_types()
+        self._read_relationships()
+        main = [target for kind, target, external in self.rels.get("", {}).values()
+                if kind == REL + "officeDocument" and not external]
+        if len(main) != 1 or self.content_type(main[0]) != WORD_MAIN:
+            raise PackageError("Поддерживаются обычные документы Word .docx.")
+        self.main = main[0]
+        self.document = self.dom(self.main)
+        root = self.document.documentElement
+        if (root.namespaceURI, root.localName) != (W, "document") or first(root, W, "body") is None:
+            raise PackageError("В документе Word отсутствует основной текст.")
+        reject_active_fields(self.document)
+        for path in self.parts:
+            content_type = self.content_type(path)
+            if path not in self.xml and (path.lower().endswith(".xml") or content_type.endswith("+xml")):
+                dom = safe_xml(self.parts[path], limits)
+                if "wordprocessingml" in content_type:
+                    reject_active_fields(dom)
+                dom.unlink()
+
+    def _zip(self, source):
+        total = 0
+        names = set()
+        try:
+            with ZipFile(BytesIO(source)) as archive:
+                if len(archive.infolist()) > self.limits.entries:
+                    raise PackageError("Слишком много частей внутри DOCX.")
+                self.comment = archive.comment
+                for item in archive.infolist():
+                    name = file_name(item.orig_filename)
+                    key = name.casefold().rstrip("/")
+                    if key in names:
+                        raise PackageError("В DOCX есть дублирующиеся пути.")
+                    names.add(key)
+                    self.names[name] = item.filename
+                    if item.flag_bits & 1 or item.compress_type not in {ZIP_DEFLATED, ZIP_STORED}:
+                        raise PackageError("Шифрование или метод сжатия DOCX не поддерживаются.")
+                    if item.file_size > self.limits.member or item.file_size > max(1, item.compress_size) * self.limits.ratio:
+                        raise PackageError("Одна из частей DOCX превышает лимит распаковки.")
+                    payload = bytearray()
+                    with archive.open(item) as stream:
+                        while chunk := stream.read(64 * 1024):
+                            total += len(chunk)
+                            if total > self.limits.expanded or len(payload) + len(chunk) > self.limits.member:
+                                raise PackageError("Исчерпан лимит распаковки DOCX.")
+                            payload.extend(chunk)
+                    self.parts[item.filename] = bytes(payload)
+                    self.info[item.filename] = item
+        except (BadZipFile, EOFError, OSError, RuntimeError, ZlibError) as exc:
+            raise PackageError("Не удалось прочитать ZIP-пакет DOCX.") from exc
+
+    def dom(self, path):
+        if path not in self.xml:
+            self.xml[path] = safe_xml(self.parts[path], self.limits)
+        return self.xml[path]
+
+    def _read_types(self):
+        manifest = "[Content_Types].xml"
+        if manifest not in self.parts:
+            raise PackageError("В DOCX отсутствует список типов частей.")
+        root = self.dom(manifest).documentElement
+        if (root.namespaceURI, root.localName) != (PKG + "content-types", "Types"):
+            raise PackageError("Некорректный список типов частей DOCX.")
+        defaults = {}
+        overrides = {}
+        for element in children(root, root.namespaceURI):
+            if element.localName == "Default":
+                key = element.getAttribute("Extension").lower()
+                mapping = defaults
+            elif element.localName == "Override":
+                key = file_name(element.getAttribute("PartName").removeprefix("/"))
+                mapping = overrides
+            else:
+                continue
+            content_type = element.getAttribute("ContentType")
+            if not key or not content_type or key in mapping:
+                raise PackageError("Неоднозначный тип части в DOCX.")
+            mapping[key] = content_type
+        for path in self.parts:
+            if path == manifest or path.endswith("/"):
+                continue
+            suffix = path.rsplit(".", 1)[-1].lower()
+            content_type = overrides.get(unquote(path), defaults.get(suffix, ""))
+            if not content_type:
+                raise PackageError("В DOCX есть часть без объявленного типа.")
+            if any(word in (path + " " + content_type).lower()
+                   for word in ("macroenabled", "vbaproject", "digital-signature", "_xmlsignatures/")):
+                raise PackageError("Подписанные DOCX и документы с макросами не обрабатываются.")
+            self.types[path] = content_type
+
+    def content_type(self, path):
+        return self.types.get(path, "")
+
+    def _read_relationships(self):
+        for path in self.parts:
+            if not path.endswith(".rels"):
+                continue
+            source = rel_source(path)
+            if source and source not in self.parts:
+                raise PackageError("Связи относятся к отсутствующей части DOCX.")
+            root = self.dom(path).documentElement
+            if (root.namespaceURI, root.localName) != (PKG + "relationships", "Relationships"):
+                raise PackageError("Некорректный файл связей DOCX.")
+            links = self.rels[source] = {}
+            for element in children(root, root.namespaceURI, "Relationship"):
+                ident = element.getAttribute("Id")
+                kind = element.getAttribute("Type")
+                target = element.getAttribute("Target")
+                mode = element.getAttribute("TargetMode")
+                if not ident or not kind or not target or ident in links or mode not in {"", "Internal", "External"}:
+                    raise PackageError("Некорректная или повторная связь внутри DOCX.")
+                external = mode == "External"
+                if external:
+                    try:
+                        scheme = urlsplit(target).scheme.lower()
+                    except ValueError as exc:
+                        raise PackageError("Некорректная внешняя ссылка.") from exc
+                    if kind != REL + "hyperlink" or scheme not in {"https", "http", "mailto"}:
+                        raise PackageError("DOCX содержит внешние связи помимо обычных гиперссылок.")
+                    if "external_hyperlinks" not in self.warnings:
+                        self.warnings.append("external_hyperlinks")
+                else:
+                    target = target_path(source, target)
+                    target = self.names.get(target, target)
+                    if target not in self.parts:
+                        raise PackageError("Внутренняя связь указывает на отсутствующую часть DOCX.")
+                links[ident] = (kind, target, external)
+
+    def write(self):
+        output = BytesIO()
+        with ZipFile(output, "w", ZIP_DEFLATED) as archive:
+            archive.comment = self.comment
+            for path, data in self.parts.items():
+                archive.writestr(copy(self.info[path]), self.changed.get(path, data))
+            for path, data in self.changed.items():
+                if path not in self.parts:
+                    info = ZipInfo(path)
+                    info.compress_type = ZIP_DEFLATED
+                    archive.writestr(info, data)
+        return output.getvalue()
+
+
+def roundtrip(source):
+    return Package(source).write()

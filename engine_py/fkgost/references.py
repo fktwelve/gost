@@ -1,0 +1,265 @@
+"""Map supported numbered objects before editing and generate SEQ/REF fields."""
+from collections import Counter
+from dataclasses import dataclass
+import re
+
+from .analyze import classify, named_roles, text
+from .fields import field_runs, has_field, text_run
+from .opc import M, W, children, first
+from .styles import assign
+from .word import element, ensure, save, value
+
+NUMBER = r"(?:[А-ЯЁA-Z]\.)?\d{1,5}"
+CAPTION = re.compile(r"^\s*(Таблица|Рисунок)\s+(" + NUMBER + r")(?=\s|[-–—.:]|$)", re.I)
+EQUATION = re.compile(r"^\s*\((" + NUMBER + r")\)\s*$", re.I)
+REFERENCE = re.compile(
+    r"(?<!\w)(таблиц(?:а|е|у|ы|ей)|рисун(?:ок|ке|ка|ку|ком)|формул(?:а|е|у|ы|ой))"
+    r"([ \u00a0]+)(?:\((" + NUMBER + r")\)|(" + NUMBER + r")(?!\.\d))(?!\w)", re.I
+)
+APPENDIX = re.compile(r"^\s*Приложение\s+([А-ЯЁA-Z])\s*$", re.I)
+SECTION = {"table": "Table", "figure": "Figure", "equation": "Equation"}
+
+
+def family(word):
+    normalized = word.casefold()
+    if normalized.startswith("таблиц"):
+        return "table"
+    if normalized.startswith("рисун"):
+        return "figure"
+    return "equation"
+
+
+@dataclass
+class Target:
+    node: object
+    kind: str
+    old: str
+    start: int
+    end: int
+    scope: str
+    label_start: int
+    number: str = ""
+    bookmark: str = ""
+    sequence: str = ""
+
+
+@dataclass
+class Reference:
+    node: object
+    kind: str
+    old: str
+    label_start: int
+    number_start: int
+    number_end: int
+    end: int
+
+
+def run_segment(run):
+    if (run.namespaceURI, run.localName) != (W, "r"):
+        return None
+    content = children(run, W, "t")
+    if len(content) != 1 or any((item.namespaceURI, item.localName) not in {(W, "rPr"), (W, "t")}
+                                for item in children(run)):
+        return None
+    return content[0]
+
+
+def plain_paragraph(node, formula=False):
+    for item in children(node):
+        kind = (item.namespaceURI, item.localName)
+        if kind == (W, "pPr"):
+            continue
+        if formula and kind in {(M, "oMath"), (M, "oMathPara")}:
+            continue
+        if run_segment(item) is None:
+            return False
+    return True
+
+
+def segment_text(segment):
+    return "".join(item.data for item in segment.childNodes if item.nodeType == item.TEXT_NODE)
+
+
+def trimmed_run(run, content):
+    clone = run.cloneNode(True)
+    segment = run_segment(clone)
+    for child in list(segment.childNodes):
+        segment.removeChild(child).unlink()
+    segment.appendChild(clone.ownerDocument.createTextNode(content))
+    from .word import XML, attr
+    if content != content.strip():
+        attr(segment, "space", "preserve", XML)
+    return clone
+
+
+def replace_range(node, start, end, new_runs):
+    matches = []
+    position = 0
+    for run in children(node, W, "r"):
+        segment = run_segment(run)
+        if segment is None:
+            continue
+        content = segment_text(segment)
+        next_position = position + len(content)
+        if position < end and start < next_position:
+            matches.append((run, content[max(0, start - position):max(0, end - position)],
+                            content[:max(0, start - position)], content[max(0, end - position):]))
+        position = next_position
+    if not matches or sum(len(match[1]) for match in matches) != end - start:
+        return False
+    first_run, _, prefix, _ = matches[0]
+    last_run, _, _, suffix = matches[-1]
+    if prefix:
+        node.insertBefore(trimmed_run(first_run, prefix), first_run)
+    for run in new_runs:
+        node.insertBefore(run, first_run)
+    if suffix:
+        node.insertBefore(trimmed_run(last_run, suffix), last_run.nextSibling)
+    for run, *_ in matches:
+        node.removeChild(run).unlink()
+    return True
+
+
+def map_references(package):
+    body = first(package.document.documentElement, W, "body")
+    blocks = children(body)
+    roles = named_roles(package)
+    kinds = [classify(node, roles)[0] for node in blocks]
+    targets = []
+    references = []
+    blocked = set()
+    scope = ""
+    for index, (node, kind) in enumerate(zip(blocks, kinds)):
+        if (node.namespaceURI, node.localName) != (W, "p"):
+            continue
+        content = text(node)
+        appendix = APPENDIX.fullmatch(content)
+        if appendix:
+            scope = appendix.group(1).upper()
+        if (caption := CAPTION.match(content)) is not None:
+            category = family(caption.group(1))
+            step = 1 if category == "table" else -1
+            near = index + step
+            if 0 <= near < len(kinds) and kinds[near] == "blank":
+                near += step
+            expected = {"table"} if category == "table" else {"picture", "chart"}
+            if (not has_field(node, "SEQ") and 0 <= near < len(kinds) and kinds[near] in expected
+                    and plain_paragraph(node)):
+                targets.append(Target(node, category, caption.group(2).upper(), *caption.span(2), scope, caption.start(1)))
+            else:
+                blocked.add(category)
+            continue
+        if kind == "math":
+            match = EQUATION.fullmatch(content)
+            if match and not has_field(node, "SEQ"):
+                if plain_paragraph(node, formula=True):
+                    targets.append(Target(node, "equation", match.group(1).upper(), *match.span(1), scope, match.start(1)))
+                else:
+                    blocked.add("equation")
+            elif has_field(node, "SEQ"):
+                blocked.add("equation")
+            continue
+        for match in REFERENCE.finditer(content):
+            category = family(match.group(1))
+            group = 3 if match.group(3) is not None else 4
+            if plain_paragraph(node):
+                references.append(Reference(node, category, match.group(group).upper(),
+                                            match.start(1), *match.span(group), match.end()))
+            elif not has_field(node, "REF"):
+                blocked.add(category)
+    return targets, references, blocked
+
+
+def append_bookmarked(parent, target, bookmark_id):
+    start = element(parent, "bookmarkStart", {"id": bookmark_id, "name": target.bookmark})
+    end = element(parent, "bookmarkEnd", {"id": bookmark_id})
+    prefix, dot, integer = target.number.rpartition(".")
+    content = [start]
+    if dot:
+        content.append(text_run(parent, prefix + dot))
+    content.extend(field_runs(parent, "SEQ " + target.sequence + r" \* ARABIC", integer))
+    content.append(end)
+    return content
+
+
+def formula_tabs(node):
+    inline_math = first(node, M, "oMath")
+    if not inline_math:
+        return
+    before = element(node, "r")
+    before.appendChild(element(before, "tab"))
+    node.insertBefore(before, inline_math)
+    run = element(node, "r")
+    run.appendChild(element(run, "tab"))
+    node.insertBefore(run, inline_math.nextSibling)
+
+
+def apply_references(package, ids, plan):
+    targets, references, blocked = plan
+    blocked = set(blocked)
+    key_counts = Counter((target.kind, target.old) for target in targets)
+    missing = {reference.kind for reference in references if key_counts[reference.kind, reference.old] != 1}
+    duplicated = {kind for (kind, _number), count in key_counts.items() if count > 1}
+    if missing or duplicated or any(target.kind in blocked for target in targets):
+        package.warnings.append("ambiguous_references_preserved")
+    blocked |= missing | duplicated
+    contexts = {}
+    next_id = max([int(value(node, "id")) for node in package.document.getElementsByTagNameNS(W, "bookmarkStart")
+                   if value(node, "id").isdigit()] + [-1]) + 1
+    names = {value(node, "name").casefold() for node in package.document.getElementsByTagNameNS(W, "bookmarkStart")}
+    counters = Counter()
+    for target in targets:
+        if target.kind in blocked:
+            continue
+        key = (target.kind, target.scope)
+        counters[key] += 1
+        sequence = "FK" + SECTION[target.kind]
+        if target.scope:
+            sequence += "App" + str(ord(target.scope))
+        target.sequence = sequence
+        target.number = (target.scope + "." if target.scope else "") + str(counters[key])
+        while f"fk_{sequence}_{next_id}".casefold() in names:
+            next_id += 1
+        target.bookmark = f"fk_{sequence}_{next_id}"
+        original = text(target.node)
+        if target.kind == "equation":
+            replacement = append_bookmarked(target.node, target, next_id)
+            replace_range(target.node, target.start, target.end, replacement)
+            formula_tabs(target.node)
+            assign(target.node, ids["FKEquation"], keep_list=False)
+        else:
+            replacement = [text_run(target.node, original[target.label_start:target.start], ids["FKCaptionLabel"])]
+            number = append_bookmarked(target.node, target, next_id)
+            for run in number:
+                if run.localName == "r":
+                    ensure(ensure(run, "rPr"), "rStyle", {"val": ids["FKCaptionLabel"]})
+            replace_range(target.node, target.label_start, target.end, replacement + number)
+            style = "FKTableCaption" if target.kind == "table" else "FKFigureCaption"
+            assign(target.node, ids[style], keep_list=False)
+        names.add(target.bookmark.casefold())
+        next_id += 1
+        contexts[target.kind, target.old] = target
+
+    for reference in reversed(references):
+        target = contexts.get((reference.kind, reference.old))
+        if not target:
+            continue
+        original = text(reference.node)
+        formula = reference.kind == "equation"
+        style = ids["FKFormulaRef" if formula else "FKCrossRef"]
+        start = reference.label_start
+        before = text_run(reference.node, original[start:reference.number_start], style)
+        fields = field_runs(reference.node, f"REF {target.bookmark}" + r" \h \* CHARFORMAT", target.number, style=style)
+        suffix = original[reference.number_end:reference.end]
+        result = [before, *fields, *([text_run(reference.node, suffix, style)] if suffix else [])]
+        replace_range(reference.node, start, reference.end, result)
+    save(package, package.main, package.document)
+    return len(contexts)
+
+
+def public_links(plan):
+    targets, references, blocked = plan
+    counts = Counter((target.kind, target.old) for target in targets)
+    return [{"kind": item.kind, "number": item.old,
+             "state": "mapped" if counts[item.kind, item.old] == 1 and item.kind not in blocked else "review"}
+            for item in references]

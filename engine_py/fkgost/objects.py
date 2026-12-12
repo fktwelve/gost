@@ -1,0 +1,224 @@
+"""Format engineering objects while retaining source data and editability."""
+import re
+
+from .analyze import text
+from .opc import A, C, REL, W, WP, children, first
+from .styles import assign
+from .word import attr, element, ensure, save, value
+
+PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
+NUMBER = re.compile(r"^[−+–-]?\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:\s*[%°]|\s*[eе][−+–-]?\d+)?$")
+
+
+def positive(raw):
+    return int(raw) if raw.isascii() and raw.isdecimal() and len(raw) < 12 and int(raw) > 0 else None
+
+
+def section_width(section, default):
+    if section is None:
+        return default
+    size = first(section, W, "pgSz")
+    if value(size, "orient") == "landscape":
+        margins = first(section, W, "pgMar")
+        width = positive(value(size, "w"))
+        if width:
+            return max(1, width - sum(positive(value(margins, side)) or 0
+                                      for side in ("left", "right", "gutter")))
+    return default
+
+
+def block_widths(body, default):
+    active = default
+    blocks = children(body)
+    widths = {}
+    for block in reversed(blocks):
+        section = block if block.localName == "sectPr" else None
+        if block.namespaceURI == W and block.localName == "p":
+            props = first(block, W, "pPr")
+            if props is not None:
+                section = first(props, W, "sectPr")
+        if section is not None:
+            active = section_width(section, default)
+        widths[block] = active
+    return widths
+
+
+def scaled_widths(widths, total):
+    denominator = sum(widths)
+    boundaries = [0]
+    for width in widths:
+        boundaries.append(boundaries[-1] + width)
+    edges = [(boundary * total + denominator // 2) // denominator for boundary in boundaries]
+    return [right - left for left, right in zip(edges, edges[1:])]
+
+
+def cell_shift(row_props, key):
+    raw = value(first(row_props, W, key)) if row_props is not None else ""
+    return positive(raw) or 0
+
+
+def table_cells(table, column_count):
+    for row in children(table, W, "tr"):
+        properties = first(row, W, "trPr")
+        start = cell_shift(properties, "gridBefore")
+        for cell in children(row, W, "tc"):
+            props = first(cell, W, "tcPr")
+            span = first(props, W, "gridSpan") if props is not None else None
+            end = start + (positive(value(span)) or 1)
+            if end > column_count:
+                raise ValueError("table_grid")
+            yield row, cell, start, end
+            start = end
+        if start + cell_shift(properties, "gridAfter") != column_count:
+            raise ValueError("table_grid")
+
+
+def format_table(table, width, ids):
+    grid = first(table, W, "tblGrid")
+    columns = children(grid, W, "gridCol") if grid else []
+    widths = [positive(value(column, "w")) for column in columns]
+    if not widths or any(item is None for item in widths):
+        return False
+    if len(children(table, W, "tr")) != len(table.getElementsByTagNameNS(W, "tr")):
+        return False
+    if first(table, W, "tblPr") is not None and first(first(table, W, "tblPr"), W, "tblpPr") is not None:
+        return False
+    try:
+        cells = list(table_cells(table, len(widths)))
+    except ValueError:
+        return False
+    sizes = scaled_widths(widths, width)
+    if min(sizes) < 60 or not cells:
+        return False
+
+    props = ensure(table, "tblPr")
+    ensure(props, "tblStyle", {"val": ids["FKTable"]})
+    ensure(props, "tblW", {"type": "dxa", "w": width})
+    ensure(props, "jc", {"val": "center"})
+    ensure(props, "tblInd", {"type": "dxa", "w": 0})
+    ensure(props, "tblLayout", {"type": "fixed"})
+    borders = ensure(props, "tblBorders")
+    for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
+        ensure(borders, edge, {"val": "single", "sz": 4, "color": "000000"})
+    ensure(props, "shd", {"val": "clear", "fill": "FFFFFF"})
+    for column, size in zip(columns, sizes):
+        attr(column, "w", size)
+    for row, cell, start, end in cells:
+        props = ensure(cell, "tcPr")
+        ensure(props, "tcW", {"type": "dxa", "w": sum(sizes[start:end])})
+        ensure(props, "shd", {"val": "clear", "fill": "FFFFFF"})
+        ensure(props, "vAlign", {"val": "center"})
+        row_props = first(row, W, "trPr")
+        header = first(row_props, W, "tblHeader") if row_props is not None else None
+        header = header is not None and value(header) not in {"0", "false", "off"}
+        for para in children(cell, W, "p"):
+            if para.getElementsByTagNameNS(W, "drawing"):
+                continue
+            if header:
+                style = "FKCellHeader"
+            elif NUMBER.fullmatch(text(para).strip()):
+                style = "FKCellNumber"
+            else:
+                style = "FKCellText"
+            assign(para, ids[style])
+    return True
+
+
+def foreign(parent, ns, prefix, name, before=()):
+    node = first(parent, ns, name)
+    if node is not None:
+        return node
+    node = element(parent, name, ns=ns, prefix=prefix)
+    anchor = next((child for child in children(parent, ns) if child.localName in before), None)
+    parent.insertBefore(node, anchor)
+    return node
+
+
+def solid(parent, color):
+    for item in children(parent, A):
+        if item.localName in {"noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"}:
+            parent.removeChild(item).unlink()
+    line = foreign(parent, A, "a", "solidFill", ("ln", "prstDash", "effectLst", "effectDag", "scene3d", "sp3d", "extLst"))
+    fill = foreign(line, A, "a", "srgbClr")
+    fill.setAttribute("val", color)
+
+
+def border(shape):
+    line = foreign(shape, A, "a", "ln", ("effectLst", "effectDag", "scene3d", "sp3d", "extLst"))
+    line.setAttribute("w", "9525")
+    solid(line, "000000")
+
+
+def format_chart(package, path):
+    dom = package.dom(path)
+    root = dom.documentElement
+    chart = first(root, C, "chart")
+    plot = first(chart, C, "plotArea") if chart is not None else None
+    if plot is None:
+        return False
+    space = foreign(root, C, "c", "spPr", ("txPr", "externalData", "printSettings", "userShapes", "extLst"))
+    solid(space, "FFFFFF")
+    border(space)
+    area = foreign(plot, C, "c", "spPr", ("extLst",))
+    solid(area, "FFFFFF")
+    save(package, path, dom)
+    return True
+
+
+def extent_size(node):
+    if node is None:
+        return None
+    width, height = (positive(node.getAttribute(key)) for key in ("cx", "cy"))
+    return (width, height) if width and height else None
+
+
+def set_size(node, width, height):
+    node.setAttribute("cx", str(width))
+    node.setAttribute("cy", str(height))
+
+
+def format_drawing(package, inline, width):
+    extent = first(inline, WP, "extent")
+    size = extent_size(extent)
+    if not size:
+        return False
+    charts = inline.getElementsByTagNameNS(C, "chart")
+    pictures = inline.getElementsByTagNameNS(PIC, "pic")
+    if len(charts) == 1:
+        ident = charts[0].getAttributeNS(REL[:-1], "id")
+        relation = package.rels.get(package.main, {}).get(ident)
+        if not relation or relation[0] != REL + "chart" or relation[2] or not format_chart(package, relation[1]):
+            return False
+    elif len(pictures) == 1:
+        if size[0] < width * 0.8:
+            return True
+        shape = first(pictures[0], PIC, "spPr")
+        transform = first(shape, A, "xfrm") if shape is not None else None
+        bounds = first(transform, A, "ext") if transform is not None else None
+        if not extent_size(bounds) or transform.hasAttribute("rot"):
+            return False
+        set_size(bounds, width, size[1] * width // size[0])
+        border(shape)
+    else:
+        return False
+    set_size(extent, width, size[1] * width // size[0])
+    return True
+
+
+def apply_objects(package, profile, ids, enabled=None):
+    enabled = enabled if enabled is not None else {"tables", "drawings"}
+    body = first(package.document.documentElement, W, "body")
+    for block, width in block_widths(body, profile["object_width_twips"]).items():
+        if block.namespaceURI != W:
+            continue
+        if block.localName == "tbl" and "tables" in enabled:
+            if not format_table(block, width, ids):
+                package.warnings.append("complex_table_preserved")
+        elif block.localName == "p" and "drawings" in enabled:
+            drawings = block.getElementsByTagNameNS(W, "drawing")
+            for drawing in drawings:
+                inline = first(drawing, WP, "inline")
+                emu = profile["object_width_emu"] if width == profile["object_width_twips"] else width * 635
+                if inline is None or not format_drawing(package, inline, emu):
+                    package.warnings.append("unsupported_drawing_preserved")
+    save(package, package.main, package.document)

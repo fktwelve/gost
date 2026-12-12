@@ -1,0 +1,25 @@
+{
+  "name": "fkgost",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/runtime.mjs && vite build",
+    "dev": "node scripts/runtime.mjs && vite",
+    "test:browser": "playwright test",
+    "typecheck": "tsc --noEmit",
+    "test:python": "python3 -m unittest discover -s tests -v"
+  },
+  "dependencies": {
+    "pyodide": "314.0.8",
+    "react": "19.2.7",
+    "react-dom": "19.2.7"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.61.1",
+    "@types/react": "19.2.14",
+    "@types/react-dom": "19.2.3",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

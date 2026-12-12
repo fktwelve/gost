@@ -1,0 +1,54 @@
+from io import BytesIO
+import unittest
+
+from engine_py.fkgost.analyze import text
+from engine_py.fkgost.objects import apply_objects
+from engine_py.fkgost.opc import A, C, M, W, WP, Package, first
+from engine_py.fkgost.styles import apply_styles
+from engine_py.fkgost.word import value
+from tests.synthetic import parts, sample
+from tests.test_opc import replace
+from tests.test_styles import PROFILE
+
+
+class ObjectTests(unittest.TestCase):
+    def test_sizes_and_engineering_parts(self):
+        source = sample()
+        package = Package(source)
+        originals = parts(BytesIO(source))
+        chart_path = "word/charts/chart1.xml"
+        series = package.dom(chart_path).getElementsByTagNameNS(C, "ser")[0].toxml()
+        equation = package.document.getElementsByTagNameNS(M, "oMath")[0].toxml()
+        ids = apply_styles(package, PROFILE)
+        apply_objects(package, PROFILE, ids)
+        output = package.write()
+        result = Package(output)
+        contents = parts(BytesIO(output))
+        self.assertEqual(contents["word/embeddings/data.xlsx"], originals["word/embeddings/data.xlsx"])
+        table = result.document.getElementsByTagNameNS(W, "tbl")[0]
+        self.assertEqual(text(table), "12,5")
+        self.assertEqual(value(first(first(table, W, "tblPr"), W, "tblW"), "w"), "9638")
+        self.assertEqual(value(table.getElementsByTagNameNS(W, "tcW")[0], "w"), "9638")
+        self.assertEqual(result.document.getElementsByTagNameNS(M, "oMath")[0].toxml(), equation)
+        dimensions = result.document.getElementsByTagNameNS(WP, "extent")[0]
+        self.assertEqual((dimensions.getAttribute("cx"), dimensions.getAttribute("cy")),
+                         ("6120000", "3060000"))
+        chart = result.dom(chart_path)
+        self.assertEqual(chart.getElementsByTagNameNS(C, "ser")[0].toxml(), series)
+        self.assertEqual([x.getAttribute("val") for x in chart.getElementsByTagNameNS(A, "srgbClr")],
+                         ["FFFFFF", "FFFFFF", "000000"])
+        self.assertEqual(chart.getElementsByTagNameNS(A, "ln")[0].getAttribute("w"), "9525")
+
+    def test_merged_grid(self):
+        source = sample()
+        path = "word/document.xml"
+        xml = parts(BytesIO(source))[path].replace(
+            b'<w:gridCol w:w="2000"/>', b'<w:gridCol w:w="500"/><w:gridCol w:w="1500"/>'
+        ).replace(b"<w:tc>", b'<w:tc><w:tcPr><w:gridSpan w:val="2"/><w:vMerge w:val="restart"/></w:tcPr>')
+        package = Package(replace(source, {path: xml}))
+        apply_objects(package, PROFILE, apply_styles(package, PROFILE))
+        dom = Package(package.write()).document
+        self.assertEqual([value(item, "w") for item in dom.getElementsByTagNameNS(W, "gridCol")],
+                         ["2410", "7228"])
+        self.assertEqual(value(dom.getElementsByTagNameNS(W, "gridSpan")[0]), "2")
+        self.assertEqual(value(dom.getElementsByTagNameNS(W, "vMerge")[0]), "restart")

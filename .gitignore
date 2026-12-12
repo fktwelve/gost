@@ -1,0 +1,32 @@
+# Do not publish user data, Codex state, or secrets.
+.local-orchestration/
+fixtures/private/
+**/private/
+**/outputs/
+*.docx
+*.docm
+*.xlsx
+*.xlsm
+*.pdf
+*.zip
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+**/auth.json
+**/__pycache__/
+.pytest_cache/
+.venv/
+node_modules/
+dist/
+.DS_Store
+# Synthetic fixtures may be staged individually after explicit privacy audit; never git add -f broadly.
+
+/public/runtime/
+/playwright-report/
+/test-results/
+/public/licenses/

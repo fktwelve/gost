@@ -1,0 +1,71 @@
+from io import BytesIO
+import unittest
+
+from engine_py.fkgost.integrity import validate
+from engine_py.fkgost.opc import PackageError
+from engine_py.fkgost.pipeline import analyze, format_docx
+from tests.synthetic import parts
+from tests.test_opc import replace
+from tests.test_references import report
+from tests.test_styles import PROFILE
+from tests.test_title import TITLE
+
+
+class PipelineTests(unittest.TestCase):
+    def test_integration_and_repeating(self):
+        source = report()
+        analysis = analyze(source, PROFILE)
+        self.assertEqual(len(analysis["links"]), 3)
+        output = format_docx(source, PROFILE, {"title": TITLE, "source_digest": analysis["source_digest"]})
+        self.assertEqual(output["audit"]["status"], "PASS")
+        self.assertEqual(output["field_update_state"], "pending_word")
+        self.assertTrue(output["has_toc"])
+        second = format_docx(output["bytes"], PROFILE, {"title": TITLE})
+        third = format_docx(second["bytes"], PROFILE)
+        self.assertEqual(parts(BytesIO(second["bytes"])), parts(BytesIO(output["bytes"])))
+        self.assertEqual(parts(BytesIO(third["bytes"])), parts(BytesIO(output["bytes"])))
+
+    def test_rejects_stale_review(self):
+        with self.assertRaises(PackageError):
+            format_docx(report(), PROFILE, {"source_digest": "stale"})
+
+    def test_independent_integrity_detects_chart_and_table_changes(self):
+        source = report()
+        result = format_docx(source, PROFILE)["bytes"]
+        original = parts(BytesIO(result))
+        chart = "word/charts/chart1.xml"
+        doc = "word/document.xml"
+        tampered = replace(result, {
+            chart: original[chart].replace(b"<c:v>12.5</c:v>", b"<c:v>14</c:v>"),
+            doc: original[doc].replace(b"<w:t>12,5</w:t>", b"<w:t>50</w:t>"),
+        })
+        audit = validate(source, tampered)
+        self.assertEqual(audit["status"], "FAIL")
+        self.assertEqual({item["rule_id"] for item in audit["checks"]},
+                         {"changed_chart_data", "changed_table_data"})
+
+    def test_object_and_field_options(self):
+        source = report()
+        output = format_docx(source, PROFILE, {
+            "tables": False, "drawings": False, "references": False, "toc": False,
+        })
+        before, after = parts(BytesIO(source)), parts(BytesIO(output["bytes"]))
+        self.assertEqual(before["word/charts/chart1.xml"], after["word/charts/chart1.xml"])
+        self.assertIn(b'w:gridCol w:w="2000"', after["word/document.xml"])
+        self.assertNotIn(b"SEQ ", after["word/document.xml"])
+        self.assertFalse(output["has_toc"])
+
+    def test_heading_reference_offsets_after_removing_manual_prefix(self):
+        source = report()
+        xml = parts(BytesIO(source))["word/document.xml"]
+        xml = xml.replace("По формуле (9), в таблице 7 и на рисунке 3.".encode(),
+                          "1. Результат по формуле (9), в таблице 7 и на рисунке 3.".encode())
+        xml = xml.replace(b'<w:p><w:r><w:t>1. ', b'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1. ')
+        result = format_docx(replace(source, {"word/document.xml": xml}), PROFILE)
+        self.assertIn("Результат по ".encode(), parts(BytesIO(result["bytes"]))["word/document.xml"])
+
+    def test_existing_title_year_can_be_updated(self):
+        source = format_docx(report(), PROFILE, {"title": TITLE})["bytes"]
+        result = format_docx(source, PROFILE, {"title_year": "2051"})
+        checked = analyze(result["bytes"], PROFILE)
+        self.assertEqual(checked["existing_cover"]["city_line"], "Москва, 2051")
