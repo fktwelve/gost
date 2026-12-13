@@ -13,7 +13,7 @@ export async function openPdf(file: Blob, signal?: AbortSignal): Promise<{ docum
   const data = await file.arrayBuffer();
   signal?.throwIfAborted();
   const task = getDocument({
-    data, enableXfa: false, isEvalSupported: false, useWasm: false,
+    data, enableXfa: false, useWasm: false,
     isOffscreenCanvasSupported: false, isImageDecoderSupported: false, maxImageSize: 24_000_000,
   });
   const stop = () => { void task.destroy().catch(() => undefined); };
