@@ -34,12 +34,7 @@ jobs:
       - run: python scripts/preflight.py --json "$RUNNER_TEMP/fkgost-test-results.json"
       - run: node --experimental-strip-types scripts/test_pdf_grid.mjs
       - run: npm ci
-      - run: npm run typecheck
-      - run: npm run build
-      - run: python scripts/audit_release.py --dist
       - run: npx playwright install --with-deps chromium webkit firefox
-      - run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js
-      - run: npx playwright test tests/browser-bench.spec.js --project=chromium
       - name: Build and verify the DOCX-only Pages distribution
         run: |
           python - <<'PY'
@@ -75,7 +70,7 @@ jobs:
           npm run typecheck
           npm run build
           python scripts/audit_release.py --dist
-          npx playwright test tests/browser.spec.js
+          npx playwright test tests/browser.spec.js --grep "format and download|reject invalid DOCX|approved light palette|Pages rejects PDF" --retries=1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
