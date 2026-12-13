@@ -40,6 +40,27 @@ class ObjectTests(unittest.TestCase):
                          ["FFFFFF", "FFFFFF"])
         self.assertIsNotNone(first(chart.getElementsByTagNameNS(A, "ln")[0], A, "noFill"))
 
+    def test_missing_native_chart_caption_preserves_series_and_embedded_book(self):
+        from engine_py.fkgost.autonomous import format_docx as autonomous
+        from engine_py.fkgost.opc import children
+        from engine_py.fkgost.strict import empty
+        from engine_py.fkgost.analyze import paragraph_style
+        source = sample()
+        original = Package(source)
+        result = Package(autonomous(source, PROFILE)['bytes'])
+        self.assertEqual(original.parts['word/embeddings/data.xlsx'],result.parts['word/embeddings/data.xlsx'])
+        self.assertEqual(original.dom('word/charts/chart1.xml').getElementsByTagNameNS(C,'ser')[0].toxml(),result.dom('word/charts/chart1.xml').getElementsByTagNameNS(C,'ser')[0].toxml())
+        body = first(result.document.documentElement,W,'body')
+        blocks = children(body)
+        captions = [n for n in blocks if n.localName=='p' and text(n)=='Рисунок 1 – Диаграмма']
+        self.assertEqual(len(captions),1)
+        i=blocks.index(captions[0]);self.assertEqual(len(blocks[i-1].getElementsByTagNameNS(C,'chart')),1)
+        self.assertTrue(empty(blocks[i+1]))
+        self.assertEqual(value(first(first(captions[0],W,'pPr'),W,'jc')),'center')
+        self.assertEqual(value(first(first(blocks[i+1],W,'pPr'),W,'spacing'),'line'),'240')
+        repeat=Package(autonomous(result.write(),PROFILE)['bytes'])
+        self.assertEqual(sum(text(p)=='Рисунок 1 – Диаграмма' for p in repeat.document.getElementsByTagNameNS(W,'p')),1)
+
     def test_rounds_significant_fraction_without_padding(self):
         for original, expected in (
             ("12,5", "12,5"), ("12,50", "12,5"), ("12,500", "12,5"),

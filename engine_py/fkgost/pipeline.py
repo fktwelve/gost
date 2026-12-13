@@ -6,7 +6,7 @@ from .analyze import analyze_package, text
 from .bibliography import PREFIX, apply_bibliography, bibliography_review, locate_entries, review_entry
 from .fields import has_field
 from .integrity import table_semantics, require_text, validate
-from .objects import add_missing_table_captions, fit_captioned_pairs, apply_objects, object_spacing, round_table_values, rounded_table_number
+from .objects import add_missing_chart_captions, add_missing_table_captions, fit_captioned_pairs, apply_objects, object_spacing, round_table_values, rounded_table_number
 from .opc import W, Package, PackageError, children, first
 from .references import apply_references, map_references, number_display_equations, plain_paragraph, public_links
 from .styles import apply_styles
@@ -37,7 +37,7 @@ def style_text_changes(paragraphs, expected, nodes, blocks, overrides):
         if overrides.get(str(block["id"]), {}).get("kind", block["kind"]) != "heading":
             continue
         original = expected[node]
-        prefix = re.match(r"^\s*\d{1,3}(?:\.\d{1,3})*\.?\s+(?=\S)", original)
+        prefix = re.match(r"^\s*\d{1,3}(?:\.\d{1,3})*[.)]?\s+(?=\S)", original)
         if prefix and text(node) != original:
             expected[node] = original[prefix.end():]
             prefixes[node] = prefix.end()
@@ -100,10 +100,12 @@ def format_docx(source, profile, options=None):
         item.number_end -= shift
         item.end -= shift
     enabled = {kind for kind in ("tables", "drawings") if options.get(kind, True)}
+    if "drawings" in enabled:
+        expected.update(add_missing_chart_captions(package, ids, references, options.get("references", True)))
     if enabled:
         apply_objects(package, profile, ids, enabled)
     require_text(paragraphs, expected)
-    if "tables" in enabled:
+    if "tables" in enabled and options.get("round_table_values", True):
         permitted = {para: rounded_table_number(expected[para])
                      for cell in package.document.getElementsByTagNameNS(W, "tc")
                      for para in children(cell, W, "p") if para in expected and plain_paragraph(para)}
@@ -154,7 +156,7 @@ def format_docx(source, profile, options=None):
         request_update(package)
     if not rebuilt_toc:
         require_text(paragraphs, expected)
-    normalize_toc_runs(package, ids)
+    normalize_toc_runs(package, ids, profile["object_width_twips"])
     compact_layout_gaps(package)
     if "drawings" in enabled:
         fit_captioned_pairs(package, profile)

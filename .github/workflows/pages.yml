@@ -1,44 +1,71 @@
 name: Validate and deploy fkgost
 on:
-  workflow_dispatch:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish only after all technical and manual release gates pass
+        type: boolean
+        required: true
+        default: false
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
-  group: pages
+  group: fkgost-${{ github.ref }}
   cancel-in-progress: false
 jobs:
-  build:
+  validate:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+          cache: npm
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python scripts/audit_release.py --source
       - run: python -m pip install -r requirements-pdf.txt
-      - run: python -m unittest discover -s tests -v
+      - run: python scripts/preflight.py --json "$RUNNER_TEMP/fkgost-test-results.json"
+      - run: node --experimental-strip-types scripts/test_pdf_grid.mjs
       - run: npm ci
       - run: npm run typecheck
       - run: npm run build
-      - run: python3 scripts/audit_release.py --source --dist
+      - run: python scripts/audit_release.py --dist
       - run: npx playwright install --with-deps chromium webkit firefox
-      - run: npm run test:browser
-      - uses: actions/configure-pages@v5
+      - run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js
+      - run: npx playwright test tests/browser-bench.spec.js --project=chromium
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validation-results
+          path: |
+            ${{ runner.temp }}/fkgost-test-results.json
+            playwright-report/
+          if-no-files-found: warn
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
         with:
           path: dist
   deploy:
-    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: validate
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/audit_release.py --publish
+      - uses: actions/configure-pages@v5
       - id: deployment
         uses: actions/deploy-pages@v4

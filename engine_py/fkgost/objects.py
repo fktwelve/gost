@@ -171,6 +171,39 @@ def format_table(table, width, ids, profile=None):
     except ValueError:
         return False
     sizes = scaled_widths(widths, width)
+    # Make room for whole words in narrow headers when other columns can spare it.
+    # Keep the original proportions for tables where all minima cannot be satisfied.
+    from .page_model import advance
+    minima=[0]*len(sizes);numeric_minima=[0]*len(sizes)
+    for _,cell,start,end in cells:
+        if end-start!=1:continue
+        content=text(cell).strip()
+        words=re.findall(r"\S+",content)
+        # A grouped integer is one value, not several unrelated words.
+        if re.fullmatch(r"[+−-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[,.]\d+)?",content):
+            words=[content]
+        if words:
+            need=int(max(advance(w,profile["font_half_points"]*10) for w in words)+280)
+            minima[start]=max(minima[start],min(need,int(width*.48)))
+            if NUMBER.fullmatch(content) or re.fullmatch(r"[+−-]?\d{1,3}(?:[ \u00a0\u202f]\d{3})+(?:[,.]\d+)?",content):
+                numeric_minima[start]=max(numeric_minima[start],need)
+    # Header wording can wrap; a numeric token should not. If the combined
+    # header minima are impossible, preserve whole numeric values first and
+    # retain as much of the original proportions as the remaining space allows.
+    if sum(minima)>width and sum(numeric_minima)<=width:
+        minima=[max(n, min(m, s)) for n,m,s in zip(numeric_minima,minima,sizes)]
+        if sum(minima)>width:
+            minima=[max(60,n) for n in numeric_minima]
+    if sum(minima)<=width and any(a>b for a,b in zip(minima,sizes)):
+        excess=sum(max(0,a-b) for a,b in zip(minima,sizes))
+        slack=[max(0,b-a) for a,b in zip(minima,sizes)]
+        if sum(slack)>=excess:
+            remaining=excess
+            for i,a in enumerate(minima):
+                if a>sizes[i]:sizes[i]=a
+            for i in sorted(range(len(slack)),key=lambda i:slack[i],reverse=True):
+                cut=min(remaining,slack[i]);sizes[i]-=cut;remaining-=cut
+                if not remaining:break
     if min(sizes) < 1 or not cells or any(sum(sizes[start:end]) < 60 for _, _, start, end in cells):
         return False
 
@@ -588,6 +621,88 @@ def round_table_values(package, profile=None):
                 replace_range(paragraph, 0, len(original), [run])
                 changed[paragraph] = result
     return changed
+
+
+def add_missing_chart_captions(package, ids, plan, renumber=True):
+    """Caption only standalone native Word charts, never infer image semantics.
+
+    Use a real embedded chart title where present. Existing captions and all
+    numerical chart data remain untouched; ambiguity is flagged for review.
+    """
+    from .fields import text_run
+    from .references import CAPTION, Target
+    from .analyze import find_cover
+    from .strict import empty
+    body = first(package.document.documentElement, W, 'body')
+    front = protected_front(body)
+    cover = find_cover(body)
+    if cover:
+        front.update(children(body)[:cover[0]+1])
+    targets, refs, blocked = plan
+    labels = set()
+    for p in children(body, W, 'p'):
+        m = CAPTION.match(text(p))
+        if m and m[1].casefold() == 'рисунок':
+            labels.add(m[2].upper())
+    existing = [t for t in targets if t.kind == 'figure']
+    safe = (renumber and 'figure' not in blocked and len(existing) == len(labels)
+            and len({t.old for t in existing}) == len(existing)
+            and all(r.old in labels for r in refs if r.kind == 'figure'))
+    # Never accidentally satisfy an unresolved reference with a newly guessed number.
+    reserved = labels | {r.old for r in refs if r.kind == 'figure'}
+    number = max((int(n.rsplit('.',1)[-1]) for n in reserved if n.rsplit('.',1)[-1].isdecimal()), default=0)
+    added = {}
+    def adjacent(p, direction):
+        x = p.nextSibling if direction == 1 else p.previousSibling
+        while x is not None and (x.nodeType != x.ELEMENT_NODE or empty(x)):
+            x = x.nextSibling if direction == 1 else x.previousSibling
+        return x
+    def figure_caption(n):
+        return n is not None and n.localName == 'p' and bool(re.match(r'^\s*(?:рисунок|рис\.)\s*(?:№\s*)?\d',text(n),re.I))
+    for p in list(children(body,W,'p')):
+        if p in front or text(p).strip():
+            continue
+        drawings = p.getElementsByTagNameNS(W,'drawing')
+        charts = p.getElementsByTagNameNS(C,'chart')
+        if len(drawings)!=1 or len(charts)!=1 or len(p.getElementsByTagNameNS(WP,'inline'))!=1:
+            continue
+        following = adjacent(p,1)
+        if figure_caption(following):
+            continue
+        # A detached existing caption may be above. Do not duplicate it.
+        previous = adjacent(p,-1)
+        if figure_caption(previous) and not (adjacent(previous,-1) is not None and adjacent(previous,-1).getElementsByTagNameNS(W,'drawing')):
+            package.warnings.append('detached_chart_caption_review')
+            continue
+        rid = charts[0].getAttributeNS(REL[:-1],'id')
+        relation = package.rels.get(package.main,{}).get(rid)
+        if not relation or relation[0]!=REL+'chart' or relation[2]:
+            continue
+        chart = first(package.dom(relation[1]).documentElement,C,'chart')
+        title_node = first(chart,C,'title')
+        title = ''
+        if title_node is not None:
+            fragments = title_node.getElementsByTagNameNS(A,'t') or title_node.getElementsByTagNameNS(C,'v')
+            title = ' '.join(''.join(q.data for q in t.childNodes if q.nodeType==q.TEXT_NODE) for t in fragments)
+            title = ' '.join(title.split())
+        if not title or len(title)>220:
+            title = 'Диаграмма'
+            package.warnings.append('chart_caption_generated_review_title')
+        number += 1
+        label = f'Рисунок {number}'
+        caption = element(body,'p')
+        body.insertBefore(caption,p.nextSibling)
+        pp=assign(caption,ids['FKFigureCaption'],keep_list=False,preserve_breaks=False)
+        ensure(pp,'jc',{'val':'center'});ensure(pp,'ind',{'left':0,'right':0,'firstLine':0})
+        ensure(ensure(p,'pPr'),'keepNext',{'val':1})
+        caption.appendChild(text_run(caption,label+' – '+title))
+        if safe:
+            targets.append(Target(caption,'figure',str(number),len('Рисунок '),len(label),'',0))
+        added[caption]=text(caption)
+    if added and safe:
+        order={node:i for i,node in enumerate(children(body))}
+        targets.sort(key=lambda t:order.get(t.node,0))
+    return added
 
 
 def add_missing_table_captions(package, ids, plan, renumber=True):

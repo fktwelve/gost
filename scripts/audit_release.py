@@ -1,6 +1,7 @@
 """Enforce the repository and Pages artifact allowlists before publication."""
 from pathlib import Path
 import argparse
+import json
 import re
 import subprocess
 
@@ -8,13 +9,18 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOW = {
     ".gitignore", ".nvmrc", ".github/workflows/pages.yml", "README.md",
     "index.html", "package.json", "package-lock.json", "playwright.config.js",
-    "requirements-pdf.txt", "tsconfig.json", "vite.config.js", "profiles/default.json",
+    "tsconfig.json", "vite.config.js", "profiles/default.json", "requirements-pdf.txt",
+    "AGENTS.md", "MASTER-PROMPT.md", "PROGRESS.md", "START.md", "ПРОДОЛЖЕНИЕ.md",
+    "Запустить fkgost full-16.command", "Включить импорт PDF.command",
 }
 FOLDERS = (
     r"engine_py/(?:spike\.py|fkgost/[a-z_]+\.py)",
     r"src/(?:main\.tsx|(?:engine|pdf)/[a-z_]+\.ts|ui/[a-zA-Z_]+\.(?:tsx?|css))",
-    r"tests/(?:[a-z_]+\.py|browser(?:-bench|-pdf)?\.spec\.js)",
-    r"scripts/(?:runtime\.mjs|test-wasm\.mjs|(?:test_r6_wasm|test_packaged_worker)\.mjs|(?:audit_release|layout_backend|lo_measure|normalize_input|optimizer|pdf_import|process|word_pages)\.py|word-pages\.applescript|licenses/[A-Z0-9.\-]+\.txt)",
+    r"tests/(?:[a-z0-9_]+\.py|browser(?:-bench|-pdf)?\.spec\.js)",
+    r"scripts/(?:[a-zA-Z0-9_.-]+\.(?:py|mjs|html|applescript)|licenses/[A-Z0-9.\-]+\.txt)",
+    r"(?:docs|agents|audits|gates)/[a-zA-Z0-9_.-]+\.(?:md|json|txt)",
+    r"orchestration/(?:[a-zA-Z0-9_.-]+\.(?:py|json)|tests/[a-zA-Z0-9_.-]+\.py)",
+    r"(?:UPDATE-[a-zA-Z0-9_.-]+|RELEASE-[a-zA-Z0-9_.-]+|SNAPSHOT-[a-zA-Z0-9_.-]+|PATCH_README)\.md",
 )
 DISTRIBUTION = re.compile(
     r"(?:index\.html|assets/[\w.-]+\.(?:mjs|js|css)|"
@@ -72,7 +78,7 @@ def audit_dist():
         raise SystemExit("Missing same-origin document policy")
     total = sum(path.stat().st_size for path in files)
     if total > 35 * 1024 * 1024:
-        raise SystemExit("Distribution unexpectedly exceeds 20 MiB")
+        raise SystemExit("Distribution unexpectedly exceeds 35 MiB")
     print(f"Pages allowlist: {len(files)} files, {total / 1024 / 1024:.2f} MiB")
 
 
@@ -80,10 +86,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", action="store_true")
     parser.add_argument("--dist", action="store_true")
+    parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
-    if not (args.source or args.dist):
-        parser.error("Choose --source, --dist, or both")
+    if not (args.source or args.dist or args.publish):
+        parser.error("Choose --source, --dist or --publish")
     if args.source:
         audit_source()
     if args.dist:
         audit_dist()
+
+    if args.publish:
+        gate = json.loads((ROOT / 'gates/release-readiness.json').read_text(encoding='utf-8'))
+        if gate.get('ready') is not True or gate.get('blockers'):
+            raise SystemExit('Release blocked: ' + '; '.join(gate.get('blockers', [])))
+        print('Manual release readiness gate: approved')

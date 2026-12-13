@@ -46,7 +46,7 @@ def add_title(package, ids, data):
     year = str(data.get("year", date.today().year))
     if not re.fullmatch(r"(?:19|20|21)\d{2}", year):
         raise PackageError("Год должен содержать четыре цифры.")
-    university = ("FKTitleUniversity", MINISTRY), ("FKTitleUniversity", UNIVERSITY)
+    university = ("FKTitleUniversity", "МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ"), ("FKTitleUniversity", "РОССИЙСКОЙ ФЕДЕРАЦИИ"), ("FKTitleUniversity", UNIVERSITY)
     blank = ("FKTitleBlank", "")
     main = [
         clean["faculty"], clean["department"], f'Курс: «{clean["course"]}»',
@@ -113,7 +113,7 @@ def format_existing_cover(package, ids):
     if not cover or protected_front(body):
         return
     blocks = children(body)[:cover[0] + 1]
-    if blocks and text(blocks[0]) == MINISTRY:
+    if blocks and (text(blocks[0]) == MINISTRY or (len(blocks)>1 and text(blocks[0])+" "+text(blocks[1])==MINISTRY)):
         props = first(blocks[0], W, "pPr")
         if props is not None and value(first(props, W, "pStyle")) == ids["FKTitleUniversity"]:
             return
@@ -201,6 +201,10 @@ def pagination(package, ids, cover):
         # Normalize the actual existing PAGE paragraph, not only new footers.
         for para in children(footer.documentElement, W, "p"):
             if has_field(para, "PAGE"):
+                # Strip plain decorative page-number prefixes, not other fields.
+                for run in list(children(para,W,'r')):
+                    if re.fullmatch(r'\s*(?:стр\.?|страница|лист\s*/?)\s*',text(run),re.I) and all(c.localName in {'rPr','t'} for c in children(run)):
+                        para.removeChild(run)
                 props = assign(para, ids["FKPage"], keep_list=False, preserve_breaks=False)
                 remove(props, "tabs", "rPr")
                 ensure(props, "jc", {"val": "center"})
@@ -236,7 +240,7 @@ def pagination(package, ids, cover):
                     package.warnings.append("first_footer_requires_review")
             body = first(package.document.documentElement, W, "body")
             city = find_cover(body)
-            if city:
+            if city and not protected_front(body):
                 props = ensure(city[1], "pPr")
                 ensure(props, "spacing", {"before": 850, "after": 0, "line": 240, "lineRule": "auto"})
     save(package, package.main, package.document)

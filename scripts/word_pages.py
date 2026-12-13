@@ -24,6 +24,24 @@ def generated_fields(document):
             yield run.parentNode, run, match[1]
 
 
+def cached_page_number(instruction_run):
+    """Read only the PAGEREF field result, never digits from the heading."""
+    separated=False;depth=0;parts=[];n=instruction_run.nextSibling
+    while n is not None:
+        if n.nodeType==n.ELEMENT_NODE:
+            kind=value(first(n,W,'fldChar'),'fldCharType')
+            if kind=='begin':depth+=1
+            elif kind=='end':
+                if depth==0:
+                    result=''.join(parts).strip()
+                    return result if separated and result.isdecimal() else None
+                depth-=1
+            elif kind=='separate' and depth==0:separated=True
+            elif separated and depth==0:parts.extend(''.join(c.data for c in t.childNodes if c.nodeType==c.TEXT_NODE) for t in children(n,W,'t'))
+        n=n.nextSibling
+    return None
+
+
 def empty_layout_paragraph(node):
     return node is not None and node.localName == "p" and all(
         child.localName in {"pPr", "r"} for child in children(node)

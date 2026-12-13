@@ -36,7 +36,7 @@ test('format and download locally with CPython parity', async ({ page }, info) =
   const resultPromise = page.waitForEvent('download');
   await link.click();
   const result = await resultPromise;
-  expect(result.suggestedFilename()).toBe('synthetic_fkgost-R8.docx');
+  expect(result.suggestedFilename()).toBe('synthetic_fkgost-full-14.docx');
   await result.saveAs(output);
   execFileSync('python3', ['-m', 'scripts.process', input, expected, '--backend', 'estimate']);
   execFileSync('python3', ['-m', 'tests.synthetic', '--semantic', output, expected]);
@@ -83,4 +83,33 @@ test('responsive layout and keyboard access', async ({ page, browserName }) => {
   await (await chooser).setFiles([]);
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await expect(page.getByRole('heading', { name: 'Оформление отчётов Word' })).toBeVisible();
+});
+
+// The approved design is deliberately light even if the operating system is dark.
+test('approved light palette and clean header survive OS theme and viewport changes', async ({ page }) => {
+  await page.goto('/gost/');
+  const header = page.locator('.topbar');
+  await expect(header).toBeVisible();
+  await expect(header).not.toContainText('Обработка на устройстве');
+  await expect(header).not.toContainText(/full-\d+/);
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    const palette = () => page.evaluate(() => {
+      const selectors = ['html', 'body', '#root', '.topbar', '.intro', '.card.document', '.card.preferences', '.dropzone'];
+      return selectors.map(selector => {
+        const node = document.querySelector(selector);
+        if (!node) throw new Error('Missing layout node: ' + selector);
+        const style = getComputedStyle(node);
+        return [style.backgroundColor, style.backgroundImage, style.color];
+      });
+    });
+    await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+    const light = await palette();
+    for (const index of [0, 1, 2]) expect(light[index][0]).toBe('rgb(245, 247, 251)');
+    for (const index of [3, 5, 6]) expect(light[index][0]).toBe('rgb(255, 255, 255)');
+    expect(light[7][0]).toBe('rgb(244, 248, 255)');
+    await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+    expect(await palette()).toEqual(light);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+  }
 });

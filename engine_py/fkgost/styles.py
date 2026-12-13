@@ -300,7 +300,7 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             props = assign(node, ids[f"Heading{level}"], preserve_breaks=previous_is_toc)
             if level == 1:
                 ensure(props, "pageBreakBefore", {"val": int(profile.get("chapter_new_page", True))})
-            prefix = re.match(r"^(\s*\d{1,3}(?:\.\d{1,3})*\.?\s+)(?=\S)", text(node))
+            prefix = re.match(r"^(\s*\d{1,3}(?:\.\d{1,3})*[.)]?\s+)(?=\S)", text(node))
             if prefix and not strip_simple_prefix(node, prefix.group(1)):
                 remove(props, "numPr")
                 continue

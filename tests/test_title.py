@@ -27,7 +27,7 @@ class TitleTests(unittest.TestCase):
         output = formatted(sample())
         package = Package(output)
         body = first(package.document.documentElement, W, "body")
-        self.assertEqual(text(children(body, W, "p")[0]), MINISTRY)
+        self.assertEqual([text(n) for n in children(body, W, "p")[:2]], ["МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ", "РОССИЙСКОЙ ФЕДЕРАЦИИ"])
         index, cover = find_cover(body)
         self.assertEqual(text(cover), "Москва, 2040")
         next_paragraph = children(body)[index + 1]

@@ -2,7 +2,7 @@
 import re
 from .opc import Package,W,WP,C,children,first
 from .objects import PIC
-from .analyze import text, find_cover, protected_front
+from .analyze import text, find_cover, protected_front, paragraph_style
 from .word import ensure,element,save,value,remove
 
 def normalize(source):
@@ -36,6 +36,28 @@ def normalize(source):
             for b in list(target.getElementsByTagNameNS(W,'br')):
                 if value(b,'type')=='page':b.parentNode.removeChild(b)
         changes.append('floating_object_to_inline')
+    # Split an explicit bold assignment label from its body text only when
+    # the document also has a distinct solution heading.
+    from .references import plain_paragraph, replace_range, trimmed_run
+    from .analyze import directly_bold_heading
+    blocks=children(body); solution=[n for n in blocks if n not in front and n.localName=='p' and text(n).strip().casefold().rstrip(':.')=='решение' and directly_bold_heading(n,text(n).strip().rstrip(':.!'),False)]
+    if len(solution)==1:
+        candidates=[]
+        for n in blocks[:blocks.index(solution[0])]:
+            if n in front or n.localName!='p' or not plain_paragraph(n):continue
+            match=re.match(r'^(Задание[.:])\s+(?=\S)',text(n),re.I)
+            if not match:continue
+            runs=[r for r in children(n,W,'r') if text(r).strip()]
+            if not runs or text(runs[0]).strip()!=match[1]:continue
+            bold=first(first(runs[0],W,'rPr'),W,'b')
+            if bold is None or value(bold) in ('0','false','off'):continue
+            candidates.append((n,match,runs[0]))
+        if len(candidates)==1:
+            n,match,run=candidates[0];heading=element(body,'p');heading.appendChild(trimmed_run(run,match[1]));body.insertBefore(heading,n)
+            if not replace_range(n,0,match.end(),[]):raise ValueError('Cannot split assignment label safely')
+            changes.append('inline_assignment_heading_split')
+    from .strict import prepare
+    changes.extend(prepare(p))
     blocks=children(body); header=next((i for i,x in enumerate(blocks) if x.localName=='p' and text(x).strip().casefold()=='содержание'),None)
     if header is not None:
         rows=[]
@@ -46,15 +68,23 @@ def normalize(source):
             if x.getElementsByTagNameNS(W,'drawing') or x.getElementsByTagNameNS(W,'hyperlink') or x.getElementsByTagNameNS(W,'fldChar'):break
             rows.append((x,m.group(1).strip()))
         if len(rows)>=2:
-            norm=lambda s: ' '.join(re.sub(r'^\s*\d+(?:\.\d+)*\.?\s+','',s).casefold().split())
+            norm=lambda s: ' '.join(re.sub(r'^\s*\d+(?:\.\d+)*[.)]?\s+','',s).casefold().rstrip('. ').split())
             later=blocks[header+1+len(rows):]; matched=[]
             for row,label in rows:
                 candidates=[x for x in later if x.localName=='p' and norm(text(x))==norm(label)]
+                if len(candidates)>1:
+                    prefix=lambda s: re.match(r'^\s*(\d+(?:\.\d+)*)(?:[.)])?\s+',s)
+                    source_num=prefix(label)
+                    same=[x for x in candidates if source_num and prefix(text(x)) and prefix(text(x))[1]==source_num[1]]
+                    if len(same)==1:candidates=same
+                    else:
+                        explicit=[x for x in candidates if re.fullmatch(r'Heading[1-9]',paragraph_style(x),re.I)]
+                        if len(explicit)==1:candidates=explicit
                 if len(candidates)!=1:break
                 matched.append(candidates[0])
             if len(matched)==len(rows) and len(set(matched))==len(rows) and [later.index(x) for x in matched]==sorted(later.index(x) for x in matched):
                 for x in matched:
-                    ensure(ensure(x,'pPr'),'outlineLvl',{'val':0})
+                    m=re.match(r'^\s*(\d+(?:\.\d+)*)(?:[.)])?\s+',text(x)); ensure(ensure(x,'pPr'),'outlineLvl',{'val':m[1].count('.') if m else 0})
                     # avoid duplicate hard page breaks before a heading
                     prev=x.previousSibling
                     while prev is not None and prev.nodeType!=prev.ELEMENT_NODE:prev=prev.previousSibling

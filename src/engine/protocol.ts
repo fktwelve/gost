@@ -36,7 +36,6 @@ export type FormatOptions = {
   bibliography?: boolean;
   toc?: boolean;
   toc_depth?: number;
-  force_toc?: boolean;
 };
 
 export type ExportInfo = {
