@@ -35,32 +35,127 @@ def analyze(source, profile=None):
     return out
 
 
-def _place_cover_city(pkg):
-    body=first(pkg.document.documentElement,W,'body'); cover=find_cover(body)
+def _place_cover_city(pkg,profile):
+    """Ordinary body paragraph, with calculated vertical offset, never footer text."""
+    body=first(pkg.document.documentElement,W,'body');cover=find_cover(body)
     if cover is None or protected_front(body):return False
     _,city=cover
-    # Preserve unusual complex city lines; only move ordinary text to an empty first-page footer.
-    if any(city.getElementsByTagNameNS(W,t) for t in ('drawing','object','fldChar','hyperlink','bookmarkStart','sectPr')):return False
-    section=pkg.document.getElementsByTagNameNS(W,'sectPr')[0]
-    ref=next((x for x in children(section,W,'footerReference') if value(x,'type')=='first'),None)
-    if ref is None:return False
-    relation=pkg.rels[pkg.main].get(ref.getAttributeNS(REL[:-1],'id'))
-    if relation is None or relation[2]:return False
-    footer=pkg.dom(relation[1]);root=footer.documentElement
+    if paragraph_style(city)!='FKTitleCity':return False
     from .toc import compact_blank
-    if not all(compact_blank(x) for x in children(root)):return False
-    for n in children(root):root.removeChild(n)
-    line=element(root,'p');pr=ensure(line,'pPr');ensure(pr,'pStyle',{'val':paragraph_style(city)});ensure(pr,'jc',{'val':'center'});ensure(pr,'ind',{'left':0,'right':0,'firstLine':0});ensure(pr,'spacing',{'before':0,'after':425,'line':240,'lineRule':'auto'});line.appendChild(text_run(line,text(city).strip()));root.appendChild(line)
-    prev=city.previousSibling
-    while prev is not None and compact_blank(prev):
-        n,prev=prev,prev.previousSibling;body.removeChild(n)
     nxt=city.nextSibling
     while nxt is not None and compact_blank(nxt):
         n,nxt=nxt,nxt.nextSibling;body.removeChild(n)
-    body.removeChild(city)
     if nxt is not None and nxt.localName=='p':ensure(ensure(nxt,'pPr'),'pageBreakBefore',{'val':1})
-    save(pkg,relation[1],footer);save(pkg,pkg.main,pkg.document)
-    return True
+    pp=ensure(city,'pPr');ensure(pp,'spacing',{'before':0,'after':0,'line':360,'lineRule':'auto'})
+    model=Model(pkg,profile);g=model.geometries[city]
+    blocks=children(body)[:cover[0]+1]
+    used=sum(model.para(p,g.width).height for p in blocks if p.localName=='p')
+    # Small guard protects against differences between Word and the estimator.
+    ensure(pp,'spacing',{'before':max(0,g.height-used-60),'after':0,'line':360,'lineRule':'auto'})
+    save(pkg,pkg.main,pkg.document);return True
+
+
+def _fit_protected_cover(pkg, profile):
+    """Compress only empty filler on paragraph-only protected covers.
+    Never remove an anchor, signature, form table or text.
+    """
+    from .toc import compact_blank
+    body=first(pkg.document.documentElement,W,'body');cover=find_cover(body)
+    if not cover or not protected_front(body):return False
+    blocks=children(body)[:cover[0]+1];city=cover[1]
+    if any(n.localName not in ('p','bookmarkStart','bookmarkEnd') or n.getElementsByTagNameNS(W,'sectPr') for n in blocks):return False
+    blocks=[n for n in blocks if n.localName=='p']
+    pp=ensure(city,'pPr');ensure(pp,'spacing',{'before':0,'after':0,'line':240,'lineRule':'auto'})
+    ensure(pp,'ind',{'left':0,'right':0,'firstLine':0,'hanging':0});ensure(pp,'jc',{'val':'center'})
+    model=Model(pkg,profile);g=model.geometries[city]
+    heights={n:model.para(n,g.width).height for n in blocks}
+    remaining=sum(heights.values())-g.height+420
+    for n in reversed(blocks[:-1]):
+        if remaining<=0:break
+        if not compact_blank(n):continue
+        old=heights[n];new=max(80,old-max(0,remaining))
+        if new>=old:continue
+        props=ensure(n,'pPr');ensure(props,'spacing',{'before':0,'after':0,'line':new,'lineRule':'exact'})
+        ensure(props,'keepNext',{'val':0});ensure(props,'widowControl',{'val':0});remaining-=old-new
+    if remaining>0:pkg.warnings.append('protected_cover_requires_layout_review')
+    save(pkg,pkg.main,pkg.document);return True
+
+
+def _format_pdf_equations(pkg,profile):
+    from .styles import add_tab,formatting
+    for p in pkg.document.getElementsByTagNameNS(W,'p'):
+        marks=p.getElementsByTagNameNS(WP,'docPr')
+        if len(marks)!=1:continue
+        match=re.fullmatch(r'PDF equation (\d+)',marks[0].getAttribute('name'))
+        if not match or text(p).strip():continue
+        pp=ensure(p,'pPr');remove(pp,'tabs');add_tab(pp,profile['object_width_twips']//2,'center');add_tab(pp,profile['object_width_twips'],'right')
+        ensure(pp,'jc',{'val':'left'});ensure(pp,'ind',{'left':0,'right':0,'firstLine':0});ensure(pp,'spacing',{'before':0,'after':0,'line':240,'lineRule':'auto'});ensure(pp,'keepNext',{'val':0})
+        drawing=p.getElementsByTagNameNS(W,'drawing')[0];run=drawing.parentNode
+        if run.parentNode is not p:continue
+        tab=element(p,'r');tab.appendChild(element(tab,'tab'));p.insertBefore(tab,run)
+        tab=element(p,'r');tab.appendChild(element(tab,'tab'));p.appendChild(tab)
+        r=text_run(p,'('+match[1]+')');formatting(ensure(r,'rPr'),profile['font'],profile['font_half_points']);p.appendChild(r)
+    save(pkg,pkg.main,pkg.document)
+
+
+def _balance_isolated_figure(pkg,profile):
+    """When a subsection's graph is alone on the next page, move the subsection
+    with its graph if the whole group fits a page, without adding a page."""
+    for _ in range(3):
+        m=Model(pkg,profile);plan=m.plan(min_scale=1);nodes=[n for n in m.blocks if n.localName in ('p','tbl')];rows=plan['blocks'];changed=False
+        for i,r in enumerate(rows):
+            if r['kind']!='image' or r['page']<3 or i<1:continue
+            page=r['page'];prev=rows[i-1]
+            if prev['page'] not in (page-1,page) or prev['kind']!='text':continue
+            on=[x for x in rows if x['page']==page]
+            if any(x['kind'] not in ('image','figure_caption','blank','text') for x in on):continue
+            if sum(x['kind']=='text' for x in on)>2:continue
+            if any(re.fullmatch(r'Heading[1-9]',paragraph_style(nodes[x['block']])) for x in on):continue
+            g=m.geometries[nodes[r['block']]]
+            if plan['free_twips'].get(page,0)<g.height*.35:continue
+            for k in range(i-1,-1,-1):
+                h=rows[k];node=nodes[h['block']]
+                if h['page'] not in (page-1,page):break
+                if re.fullmatch(r'Heading[2-9]',paragraph_style(node)) and h['page']==page-1:
+                    group=rows[k:i]+[x for x in on if x['block']>=r['block']]
+                    if sum(x['height_twips'] for x in group)+400<=g.height:
+                        pp=ensure(node,'pPr');previous=value(first(pp,W,'pageBreakBefore'))
+                        ensure(pp,'pageBreakBefore',{'val':1})
+                        if Model(pkg,profile).plan(min_scale=1)['pages']<=plan['pages']:changed=True
+                        else:
+                            if previous:ensure(pp,'pageBreakBefore',{'val':previous})
+                            else:remove(pp,'pageBreakBefore')
+                    break
+                if h['kind'] in ('table','image'):break
+            if changed:break
+        if not changed:break
+    save(pkg,pkg.main,pkg.document)
+
+
+def _final_object_gaps(pkg, profile, options):
+    """One actual empty 14pt single-spaced paragraph after each final object.
+    Applied after table fragmentation so every fragment has the same contract.
+    """
+    from .strict import empty
+    from .styles import formatting
+    body=first(pkg.document.documentElement,W,'body');front=protected_front(body)
+    for n in list(children(body)):
+        if n in front:continue
+        if not ((n.localName=='tbl' and options.get('tables',True) and value(first(first(n,W,'tblPr'),W,'tblCaption'))!='Формула fkgost') or (n.localName=='p' and options.get('drawings',True) and re.match(r'^\s*Рисунок\s+(?:[А-ЯA-Z]\.)?\d+\b',text(n),re.I))):continue
+        following=n.nextSibling
+        while following is not None and following.nodeType!=following.ELEMENT_NODE:following=following.nextSibling
+        if following is not None and empty(following):
+            gap=following
+            nxt=gap.nextSibling
+            while nxt is not None and nxt.nodeType==nxt.ELEMENT_NODE and empty(nxt):
+                old,nxt=nxt,nxt.nextSibling;body.removeChild(old)
+        else:
+            gap=element(body,'p');body.insertBefore(gap,following)
+        for child in list(children(gap)):gap.removeChild(child)
+        pp=ensure(gap,'pPr');ensure(pp,'pStyle',{'val':'Normal'});ensure(pp,'spacing',{'before':0,'after':0,'line':240,'lineRule':'auto','beforeAutospacing':0,'afterAutospacing':0});ensure(pp,'ind',{'left':0,'right':0,'firstLine':0})
+        for name in ('keepNext','keepLines','pageBreakBefore','widowControl'):ensure(pp,name,{'val':0})
+        formatting(ensure(pp,'rPr'),profile['font'],profile['font_half_points'])
+    save(pkg,pkg.main,pkg.document)
 
 
 def _keep_short_tables(pkg, profile):
@@ -75,7 +170,8 @@ def _keep_short_tables(pkg, profile):
         caption=table.previousSibling
         while caption is not None and caption.nodeType!=caption.ELEMENT_NODE:caption=caption.previousSibling
         caption_height=model.para(caption,g.width).height if caption is not None and caption.localName=="p" and re.match(r"^\s*(?:Таблица|Продолжение таблицы)\s+",text(caption),re.I) else 0
-        if len(rows)<2 or model.table(table,g.width).height+caption_height>g.height*.98:continue
+        height=model.table(table,g.width).height+caption_height
+        if not (2<=len(rows)<=12 and height<=g.height*.98 or 13<=len(rows)<=24 and height<=g.height*.60):continue
         for i,row in enumerate(rows):
             for cell in children(row,W,'tc'):
                 for para in children(cell,W,'p'):
@@ -85,7 +181,84 @@ def _keep_short_tables(pkg, profile):
     return count
 
 
-def _fill_cache(package, pages):
+def _avoid_orphan_page(pkg, profile):
+    """Try shrinking a wide diagram to absorb a short spill before a new chapter.
+    Never resize charts, never crop, and accept only a reduction of estimated pages.
+    """
+    from .objects import PIC
+    attempts=[]
+    for _ in range(3):
+        model=Model(pkg,profile);plan=model.plan(min_scale=1)
+        blocks=[n for n in model.blocks if n.localName in ('p','tbl')]
+        proposals=[]
+        for page,free in plan['free_twips'].items():
+            if page<=2 or page>=plan['pages']:continue
+            rows=[r for r in plan['blocks'] if r['page']==page and r['end_page']==page]
+            if not rows or any(r['kind'] not in ('text','blank') for r in rows):continue
+            if any(r['page']<page<=r['end_page'] for r in plan['blocks']):continue
+            if not any(r['kind']=='text' for r in rows):continue
+            if any(model.para(blocks[r['block']],model.geometries[blocks[r['block']]].width).forced for r in rows):continue
+            g=model.geometries[blocks[rows[0]['block']]]
+            if free<g.height*.79:continue
+            prev=[r for r in plan['blocks'] if r['page']==page-1 and r['kind']=='image']
+            if not prev:continue
+            r=prev[-1];node=blocks[r['block']];b=model.para(node,g.width)
+            if b.image_height<=0 or b.image_width/b.image_height<1.6 or len(node.getElementsByTagNameNS(PIC,'pic'))!=1:continue
+            # Extra margin makes the decision less sensitive to line-metric error.
+            deficit=g.height-free-plan['free_twips'].get(page-1,0)+120
+            target=b.image_height-deficit
+            if target<b.image_height*.58 or b.image_width*target/b.image_height<5100:continue
+            proposals.append({'block':r['block'],'kind':'scale_image','height_twips':target})
+            break
+        if not proposals:break
+        trial=Package(pkg.write());applied=apply_image_plan(trial,{'suggestions':proposals},min_scale=.58)
+        if not applied or Model(trial,profile).plan(min_scale=1)['pages']>=plan['pages']:break
+        # Transfer only the geometry, not an unrelated package rewrite.
+        attempts.extend(apply_image_plan(pkg,{'suggestions':proposals},min_scale=.58))
+    return attempts
+
+
+def _protect_long_table_sections(pkg,profile):
+    """Prevent a nearly full-page table-only continuous section from clipping.
+
+    Some renderers truncate a table when a continuous section starts near the
+    bottom of a page and ends on the next page. Use a next-page section start
+    only for nearly full-page, ordinary single-column table sections with the
+    same page geometry. Preserve section metadata, rows, cells and data.
+    """
+    from .page_model import protected_table
+    model=Model(pkg,profile);sections=[];begin=0;changed=0
+    for i,n in enumerate(model.blocks):
+        sec=n if n.localName=='sectPr' else first(first(n,W,'pPr'),W,'sectPr')
+        if sec is not None:
+            sections.append((model.blocks[begin:i+1],sec));begin=i+1
+    for (prev,previous),(group,sec) in zip(sections,sections[1:]):
+        if not prev or not group or value(first(sec,W,'type'))!='continuous':continue
+        if any(value(first(s,W,'cols'),'num') not in ('','1') for s in (previous,sec)):continue
+        # No landscape/width change, headers/numbering or forms are altered.
+        def geometry_signature(s):
+            return tuple(first(s,W,k).toxml() if first(s,W,k) is not None else '' for k in ('pgSz','pgMar','cols'))
+        if geometry_signature(previous)!=geometry_signature(sec):continue
+        tables=[n for n in group if n.localName=='tbl']
+        if len(tables)!=1 or protected_table(tables[0]):continue
+        table=tables[0];g=model.geometries[table];h=model.table(table,g.width).height
+        if not g.height*.8<=h<=g.height:continue
+        caption=None;safe=True
+        for n in group:
+            if n is table or n.localName=='sectPr':continue
+            if n.localName!='p':safe=False;break
+            if any(n.getElementsByTagNameNS(ns,k) for ns,k in ((W,'drawing'),(W,'object'),(W,'pict'),(M,'oMath'),(W,'fldChar'),(W,'fldSimple'),(W,'hyperlink'))):safe=False;break
+            if not text(n).strip():continue
+            if caption is None and re.match(r'^\s*(?:Таблица|Продолжение таблицы)\s+\d',text(n),re.I) and group.index(n)<group.index(table):caption=n
+            else:safe=False;break
+        if not safe or caption is None or h+model.para(caption,g.width).height>g.height:continue
+        ensure(sec,'type',{'val':'nextPage'});changed+=1
+    if changed:save(pkg,pkg.main,pkg.document)
+    return changed
+
+
+def _fill_cache(package, pages, profile):
+    from .styles import formatting
     count=0
     for code in package.document.getElementsByTagNameNS(W,'instrText'):
         m=re.fullmatch(r'\s*PAGEREF (fk_toc_\d+) \\h\s*',text_code(code),re.I)
@@ -98,7 +271,8 @@ def _fill_cache(package, pages):
                     for n in targets:n.parentNode.removeChild(n)
                     replacement=text_run(parent,str(pages[m[1]]))
                     props=ensure(replacement,'rPr')
-                    for tag,val in [('i',0),('iCs',0),('b',0),('bCs',0),('u','none'),('sz',28),('szCs',28)]:ensure(props,tag,{'val':val})
+                    formatting(props,profile['font'],profile['font_half_points'])
+                    for tag,val in [('i',0),('iCs',0),('b',0),('bCs',0),('u','none'),('highlight','none'),('caps',0),('smallCaps',0)]:ensure(props,tag,{'val':val})
                     parent.insertBefore(replacement,run);count+=1;break
                 if separated:targets.extend(children(run,W,'t'))
                 separated |= kind=='separate'
@@ -117,31 +291,65 @@ def format_docx(source,profile,options=None):
         raise PackageError('Документ изменился. Повторите анализ.')
     normalized,warnings=_prepare(source)
     options.pop('source_digest',None)
-    # Preserve short documents without contents. Manual TOC converted by the
-    # preparer is an existing TOC, not a request to add a new one.
+    # Generate contents for recognizable reports even if the source lacks it.
+    # Preserve genuinely unstructured notes; explicit toc=False remains respected.
     raw=Package(source); body=first(raw.document.documentElement,W,'body')
     had_toc=has_field(raw.document,'TOC') or any(n.localName=='p' and text(n).strip().casefold()=='содержание' for n in children(body))
     if not had_toc and not options.get('force_toc',False):
-        options['toc']=False
-        profile=dict(profile,chapter_new_page=False)
+        from .analyze import analyze_package
+        headings=[b for b in analyze_package(Package(normalized))['blocks'] if b['kind'] in {'heading','unnumbered_heading','appendix'} and b['level']==1]
+        formal_report=bool(headings) and (find_cover(body) is not None or len(headings)>=2)
+        if not formal_report:
+            options['toc']=False
+            profile=dict(profile,chapter_new_page=False)
+        else:
+            profile=dict(profile,chapter_new_page=True)
     result=pipeline.format_docx(normalized,profile,options)
     base=result['bytes'];pkg=Package(base)
-    _place_cover_city(pkg)
+    from .strict import visual_contract
+    visual_contract(pkg,profile)
+    from .cover_contract import normalize_cover,isolate_contents
+    normalize_cover(pkg,profile)
+    isolate_contents(pkg,profile)
+    _place_cover_city(pkg,profile)
+    _fit_protected_cover(pkg,profile)
+    # Suppress only unmistakable draft-only headers; retain unrelated header contents.
+    for sect in pkg.document.getElementsByTagNameNS(W,'sectPr'):
+        for ref in list(children(sect,W,'headerReference')):
+            rel=pkg.rels[pkg.main].get(ref.getAttributeNS(REL[:-1],'id'))
+            if rel and not rel[2]:
+                hdr=pkg.dom(rel[1]); label=text(hdr.documentElement).strip()
+                if 'черновик' in label.casefold() and not any(hdr.getElementsByTagNameNS(W,k) for k in ('drawing','object','fldChar','fldSimple','hyperlink')):
+                    sect.removeChild(ref)
+    save(pkg,pkg.main,pkg.document)
     if options.get("tables",True):_keep_short_tables(pkg,profile)
     # Use the same deterministic plan on every platform; no shell, Word, fonts or network.
     plan=Model(pkg,profile).plan(min_scale=.72)
     if options.get('drawings',True):
         applied=apply_image_plan(pkg,plan)
     else: applied=[]
+    _final_object_gaps(pkg,profile,options)
+    if options.get("tables",True) and options.get("drawings",True):
+        from .continuations import reclaim_for_next_row
+        applied.extend(reclaim_for_next_row(pkg,profile))
     continuations, expected_tables = add_continuations(pkg,profile) if options.get("tables",True) else ([],table_semantics(pkg.document))
+    if options.get('drawings',True):applied.extend(_avoid_orphan_page(pkg,profile))
+    _format_pdf_equations(pkg,profile)
+    _final_object_gaps(pkg,profile,options)
+    if options.get('drawings',True):applied.extend(_avoid_orphan_page(pkg,profile))
+    _balance_isolated_figure(pkg,profile)
+    # Re-evaluate remaining space after table fragmentation and its required gaps.
+    if options.get('drawings',True):
+        applied.extend(apply_image_plan(pkg,Model(pkg,profile).plan(min_scale=.72)))
+    guarded_sections=_protect_long_table_sections(pkg,profile) if options.get('tables',True) else 0
     # Recompute after changing geometry and after adding cached page digits.
     for _ in range(3):
-        plan=Model(pkg,profile).plan(min_scale=1)
-        if not _fill_cache(pkg,plan['bookmarks']):break
-    plan=Model(pkg,profile).plan(min_scale=1)
+        plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)
+        if not _fill_cache(pkg,plan['bookmarks'],profile):break
+    plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)
     output=pkg.write()
     audit=validate(base,output,{'expected_tables':expected_tables})
     if audit['status']!='PASS':raise PackageError('Не пройдена проверка после расчёта страниц: '+str(audit['checks']))
-    result.update(bytes=output,audit=audit,field_update_state='estimated',layout={'pages_estimated':plan['pages'],'images_scaled':len(applied),'table_continuations':continuations,'warnings':plan['warnings']})
-    result['warnings']=list(dict.fromkeys(warnings+result['warnings']+plan['warnings']+['page_numbers_estimated']+(['table_continuation_needs_word_check'] if any(s['kind']=='table_continuation_review' for s in plan['suggestions']) else [])))
+    result.update(bytes=output,audit=audit,field_update_state='estimated',layout={'pages_estimated':plan['pages'],'images_scaled':len(applied),'table_continuations':continuations,'protected_table_sections':guarded_sections,'warnings':plan['warnings']})
+    result['warnings']=list(dict.fromkeys(warnings+result['warnings']+pkg.warnings+plan['warnings']+['page_numbers_estimated']+(['table_continuation_needs_word_check'] if any(s['kind']=='table_continuation_review' for s in plan['suggestions']) else [])))
     return result

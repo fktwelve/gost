@@ -67,7 +67,7 @@ export default function App() {
   const [templateMessage, setTemplateMessage] = useState('');
   const templateInput = useRef<HTMLInputElement>(null);
   const [title, setTitle] = useState<Record<string, string>>({ year: String(new Date().getFullYear()) });
-  const [depth, setDepth] = useState(2);
+  const [depth, setDepth] = useState(3);
   const [overrides, setOverrides] = useState<NonNullable<FormatOptions['overrides']>>({});
   const [bibliography, setBibliography] = useState<NonNullable<FormatOptions['bibliography_approvals']>>({});
   const worker = useRef(new DocumentWorker());
@@ -148,7 +148,7 @@ export default function App() {
     });
     const url = URL.createObjectURL(blob);
     downloadUrl.current = url;
-    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-R8.docx';
+    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full-14.docx';
     setResult({ url, name, info: message.info, metrics: message.measurements });
     worker.current.stop();
   }
@@ -173,11 +173,21 @@ export default function App() {
     if (/\.pdf$/i.test(input.name)) {
       const controller = new AbortController(); pagination.current = controller; setPhase('pdf');
       try {
-        const { importPdf } = await import('../pdf/input');
-        const result = await importPdf(input, controller.signal, (n,total) => setPdfNote(`PDF: ${n} / ${total} страниц`));
-        if (controller.signal.aborted) return;
-        setPdfNote(`PDF: ${result.pages} страниц, ${result.tables} редактируемых таблиц, ${result.images} страниц сохранено изображениями. Проверьте сложные формулы и таблицы. OCR не применяется.`);
-        input = result.file;
+        if (location.origin === 'http://127.0.0.1:4187') {
+          const response = await fetch('/gost/import-pdf', {method:'POST', headers:{'Content-Type':'application/pdf','X-fkgost-pdf-import':'1'},body:input,signal:controller.signal});
+          if (!response.ok) throw new Error(await response.text());
+          const imported = await response.blob();
+          if (controller.signal.aborted) return;
+          setPdfNote(`PDF: ${response.headers.get('X-fkgost-pdf-tables') ?? '0'} редактируемых таблиц, ${response.headers.get('X-fkgost-pdf-visuals') ?? '0'} визуальных фрагментов; страниц целиком как изображение: ${response.headers.get('X-fkgost-pdf-raster-pages') ?? '0'}. Проверьте формулы и таблицы-картинки. OCR не применяется.`);
+          input = new File([imported], input.name.replace(/\.pdf$/i,'.docx'), {type:imported.type});
+        } else {
+          // Static site: the file never leaves the browser. Reject unsupported structures.
+          const { importPdf } = await import('../pdf/input');
+          const result = await importPdf(input, controller.signal, (n,total) => setPdfNote(`PDF: ${n} / ${total} страниц`));
+          if (controller.signal.aborted) return;
+          setPdfNote(`PDF: ${result.pages} страниц; ${result.tables} редактируемых таблиц. Экспериментальный онлайн-импорт; сложные PDF отклоняются. OCR не применяется.`);
+          input = result.file;
+        }
       } catch (e) {
         if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Не удалось импортировать PDF.');
         return;
@@ -193,10 +203,6 @@ export default function App() {
     clearResult();
     run('format', file, {
       ...options,
-      force_toc: options.toc && analysis.blocks.some(block => {
-        const kind = overrides[block.id]?.kind ?? block.kind;
-        return kind === 'heading' || kind === 'unnumbered_heading' || kind === 'appendix';
-      }),
       toc_depth: depth, source_digest: analysis.source_digest, overrides,
       title: titleEnabled && !analysis.existing_cover ? title : undefined,
       title_year: analysis.existing_cover && existingYear && !analysis.existing_cover.city_line.includes(existingYear)
@@ -263,7 +269,6 @@ export default function App() {
           <span className="brand-icon" aria-hidden="true"><i /><i /><i /></span>
           fkgost
         </a>
-        <span className="privacy"><span /> R8 · Обработка на устройстве</span>
       </div>
     </header>
     <main>

@@ -94,7 +94,8 @@ def add_toc(package, ids, depth):
     body = first(doc.documentElement, W, "body")
     blocks = children(body)
     cover = find_cover(body)
-    start = cover[0] + 1 if cover else 0
+    front=protected_front(body)
+    start = max(cover[0] + 1 if cover else 0,len(front))
     existing = [node for node in blocks[start:] if node.localName == "p"
                 and text(node).strip().lower() == "содержание"]
     old = next((node for node in blocks if native_toc_block(node)), None)
@@ -121,7 +122,7 @@ def add_toc(package, ids, depth):
             request_update(package)
             return
         if header is not None:
-            format_toc_header(header, ids, cover)
+            format_toc_header(header, ids, cover or front)
             for node in blocks[start:blocks.index(header)]:
                 if compact_blank(node):
                     body.removeChild(node)
@@ -141,7 +142,7 @@ def add_toc(package, ids, depth):
         if header is None:
             header = element(body, "p")
             body.insertBefore(header, anchor)
-            format_toc_header(header, ids, cover)
+            format_toc_header(header, ids, cover or front)
         rows = []
         for level, label, name in entries:
             row = element(body, "p")
@@ -173,7 +174,10 @@ def add_toc(package, ids, depth):
                 body.removeChild(empty)
             anchor = following
         if anchor is not None and (anchor.namespaceURI, anchor.localName) == (W, "p"):
-            ensure(ensure(anchor, "pPr"), "pageBreakBefore", {"val": 1})
+            # An empty section terminator is not the next chapter. Its
+            # own section transition already establishes page flow.
+            if text(anchor).strip() or first(first(anchor,W,'pPr'),W,'sectPr') is None:
+                ensure(ensure(anchor, "pPr"), "pageBreakBefore", {"val": 1})
         elif anchor is not None and anchor.localName != "sectPr":
             start_page = element(body, "p")
             body.insertBefore(start_page, anchor)
@@ -248,12 +252,19 @@ def compact_layout_gaps(package):
     save(package, package.main, package.document)
 
 
-def normalize_toc_runs(package, ids):
-    """Explicit upright text on cached and native Word TOC entries."""
+def normalize_toc_runs(package, ids, width=None):
+    """Upright text and a shared absolute right tab on all TOC levels."""
     styles = {ids[f"TOC{level}"] for level in range(1, 4)}
     for p in package.document.getElementsByTagNameNS(W, "p"):
         if paragraph_style(p) not in styles:
             continue
+        if width is not None:
+            # OOXML tab positions are relative to the page text margin, not
+            # to the paragraph's left indent. Never subtract the level indent.
+            pp = ensure(p, "pPr")
+            remove(pp, "tabs")
+            ensure(pp, "tabs").appendChild(element(pp, "tab", {"val": "right", "pos": width, "leader": "dot"}))
+            ensure(pp, "ind", {"right": 0, "firstLine": 0})
         for props in [ensure(ensure(p, "pPr"), "rPr")] + [ensure(r, "rPr") for r in p.getElementsByTagNameNS(W, "r")]:
             ensure(props, "i", {"val": 0})
             ensure(props, "iCs", {"val": 0})

@@ -34,3 +34,6 @@ dist/
 .superdesign/
 
 private_fixtures/
+
+# Generated runtime directory from scripts/runtime.mjs
+/public/runtime-0.27.0/

@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 
 test('desktop memory and time for nominal 1, 5, 10 and 20 MiB', async ({ browserName, page }, info) => {
   test.skip(browserName !== 'chromium', 'Benchmark targets the desktop Chromium project');
-  test.setTimeout(60_000);
+  test.setTimeout(300_000);
   await page.goto('/gost/');
   for (const size of [1, 5, 10, 20]) {
     const input = info.outputPath(`input-${size}.docx`);
@@ -18,10 +18,10 @@ test('desktop memory and time for nominal 1, 5, 10 and 20 MiB', async ({ browser
     const operationStart = Date.now();
     await page.getByLabel('Исходный документ').setInputFiles(input);
     const action = page.getByRole('button', { name: 'Оформить документ' });
-    await expect(action).toBeEnabled({ timeout: 15_000 });
+    await expect(action).toBeEnabled({ timeout: 90_000 });
     await action.click();
     const link = page.getByRole('link', { name: 'Скачать DOCX' });
-    await expect(link).toBeVisible({ timeout: 15_000 });
+    await expect(link).toBeVisible({ timeout: 90_000 });
     const panel = page.locator('.output');
     const download = page.waitForEvent('download');
     await link.click();

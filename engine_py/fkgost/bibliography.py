@@ -10,8 +10,8 @@ from .references import plain_paragraph, replace_range
 from .styles import apply_number, assign, numbering
 from .word import ensure, remove, save
 
-HEADINGS = {"список использованной литературы", "список литературы", "библиографический список"}
-PREFIX = re.compile(r"^\s*\d{1,4}[.)]\s+")
+HEADINGS = {"список используемой литературы", "список использованной литературы", "список литературы", "библиографический список"}
+PREFIX = re.compile(r"^\s*(?:\d{1,4}[.)]|\[\d{1,4}\])\s+")
 BOOK = ("title", "place", "publisher", "year")
 REQUIRED = {
     "book": BOOK, "article": ("title", "journal", "year", "pages"),
@@ -56,6 +56,9 @@ def locate_entries(package):
             if kind in {"heading", "unnumbered_heading", "appendix", "toc"}:
                 active = False
             elif name:
+                if entries and PREFIX.match(text(next(reversed(entries.values())))) and not PREFIX.match(text(node)) and not node.getElementsByTagNameNS(W,"numPr"):
+                    active=False
+                    continue
                 entries[index] = node
     return entries
 

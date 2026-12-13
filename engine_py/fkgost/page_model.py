@@ -10,6 +10,7 @@ from .opc import W, WP, M, REL, children, first
 from .word import value
 from .analyze import text, paragraph_style
 from .objects import extent_size, table_cells
+from .font_metrics import REGULAR, BOLD
 
 
 def protected_table(node):
@@ -41,7 +42,8 @@ def glyph_em(c):
 
 
 def advance(s, em, bold=False):
-    return sum(glyph_em(c) for c in s)*em*(1.045 if bold else 1)
+    metrics=BOLD if bold else REGULAR
+    return sum(metrics[c] if c in metrics else glyph_em(c)*(1.045 if bold else 1) for c in s)*em
 
 
 def wrap(s, width, em, first_indent=0, bold=False):
@@ -86,8 +88,8 @@ class Block:
 
 
 class Model:
-    def __init__(self, package, profile, safety=1.0):
-        self.p=package;self.profile=profile;self.safety=safety;self.warnings=set()
+    def __init__(self, package, profile, safety=1.0, precise_inline=False):
+        self.p=package;self.profile=profile;self.safety=safety;self.precise_inline=precise_inline;self.warnings=set()
         self.styles={};self.default_style="";self.doc_defaults=None
         for kind,target,external in package.rels.get(package.main,{}).values():
             if kind==REL+'styles' and not external:
@@ -98,6 +100,7 @@ class Model:
         self.body=first(package.document.documentElement,W,'body')
         self.blocks=children(self.body)
         self.geometries=self.section_geometries()
+        self.section_starts,self.column_sections=self.section_flow()
 
     def section_geometries(self):
         p=self.profile; m=p['margins_twips']; size=p['page_twips']
@@ -111,8 +114,73 @@ class Model:
             result[n]=g
         return result
 
+    def section_flow(self):
+        # sectPr belongs to the section ending at its paragraph. The type
+        # of the FOLLOWING section specifies how that section begins.
+        starts={}; columns=set(); begin=0
+        for i,n in enumerate(self.blocks):
+            sec=n if n.localName=='sectPr' else first(first(n,W,'pPr'),W,'sectPr')
+            if sec is None:continue
+            group=self.blocks[begin:i+1]
+            if begin and group:
+                starts[group[0]]=value(first(sec,W,'type')) or 'nextPage'
+            if number(value(first(sec,W,'cols'),'num'),1)>1:
+                columns.update(group)
+            begin=i+1
+        return starts,columns
+
+    def explicit_column_groups(self):
+        """Estimate short continuous column sections with explicit leading breaks.
+
+        Columns occupy parallel vertical space, not consecutive full-width lines.
+        Leave complex, overflowing or implicit column layouts on the conservative
+        path. This is diagnostic only and never modifies section XML.
+        """
+        groups={};begin=0
+        for i,n in enumerate(self.blocks):
+            sec=n if n.localName=='sectPr' else first(first(n,W,'pPr'),W,'sectPr')
+            if sec is None:continue
+            group=self.blocks[begin:i+1];begin=i+1
+            cols=first(sec,W,'cols');count=number(value(cols,'num'),1)
+            if count<2 or count>6 or not group or value(first(sec,W,'type'))!='continuous':continue
+            if any(x.localName!='p' for x in group):continue
+            g=self.geometries[n]
+            # Custom widths may exceed the new printable area after margins
+            # were normalized. Scale them proportionally for measurement only.
+            if value(cols,'equalWidth') in ('0','false','off'):
+                definitions=children(cols,W,'col')
+                widths=[number(value(c,'w')) for c in definitions]
+                gaps=sum(number(value(c,'space')) for c in definitions[:-1])
+                if len(widths)!=count or min(widths)<=0 or gaps>=g.width:continue
+                ratio=min(1,(g.width-gaps)/sum(widths));widths=[max(1,int(w*ratio)) for w in widths]
+            else:
+                gap=number(value(cols,'space'),720)
+                widths=[(g.width-gap*(count-1))//count]*count
+            if min(widths)<=0:continue
+            col=0;heights=[0]*count;parts=[];valid=True
+            for para in group:
+                # Only leading explicit breaks are supported. A mid-paragraph
+                # break would need real shaping and separate fragment heights.
+                breaks=0;has_content=False
+                for el in para.getElementsByTagName('*'):
+                    if el.namespaceURI==W and el.localName=='br' and value(el,'type')=='column':
+                        if has_content:valid=False;break
+                        breaks+=1
+                    elif (el.namespaceURI==W and el.localName in ('t','drawing','object','pict')) or el.namespaceURI==M:
+                        has_content=True
+                col+=breaks
+                if not valid or col>=count:valid=False;break
+                b=self.para(para,widths[col])
+                # A non-wrapping decorative line does not consume flow height.
+                anchors=para.getElementsByTagNameNS(WP,'anchor')
+                if b.forced or b.keep or b.kind=='image' or any(first(a,WP,'wrapNone') is None or (extent_size(first(a,WP,'extent')) or (0,10**9))[1]>635*280 for a in anchors):valid=False;break
+                heights[col]+=b.height;parts.append(b)
+            if valid and col==count-1 and max(heights)<=g.height*.5:
+                groups[group[0]]=(parts,max(heights))
+        return groups
+
     def prop_chain(self,p,kind):
-        direct=first(p,W,kind)
+        direct=first(first(p,W,'pPr'),W,'rPr') if kind=='rPr' else first(p,W,kind)
         if direct is not None:yield direct
         ident=paragraph_style(p) or self.default_style;seen=set()
         while ident in self.styles and ident not in seen:
@@ -149,7 +217,7 @@ class Model:
             elif n.localName in ('br','cr') and value(n,'type') not in ('page','column'):bits.append('\n')
             elif n.localName=='tab':bits.append(' ')
         s=''.join(bits)
-        if first(first(p,W,'pPr'),W,'numPr') is not None:s='10. '+s
+        if first(first(p,W,'pPr'),W,'numPr') is not None and (s.strip() or not self.precise_inline):s='10. '+s
         if any(value(h,'anchor').startswith('fk_toc_') for h in p.getElementsByTagNameNS(W,'hyperlink')):wi=max(1,wi-450)
         bold=enabled(self.prop(p,'b','rPr'));lines=wrap(s,wi,em,fi,bold)
         forced=enabled(self.prop(p,'pageBreakBefore')) or any(value(b,'type')=='page' for b in p.getElementsByTagNameNS(W,'br'))
@@ -160,10 +228,19 @@ class Model:
         sizes=[extent_size(first(x,WP,'extent')) for x in inlines];sizes=[x for x in sizes if x]
         if sizes:
             ih=math.ceil(sum(x[1]/635 for x in sizes));iw=math.ceil(max(x[0]/635 for x in sizes))
-            overhead=math.ceil(em*.25+before+after+ (lines*lh if s.strip() else 0))
+            # A single inline image on an otherwise empty single-spaced line
+            # occupies the larger of its own height and the text line, not
+            # its height plus a second arbitrary font-descent allowance.
+            if self.precise_inline and len(sizes)==1 and not s.strip() and not anchors and line==240 and rule in ('auto',''):
+                overhead=math.ceil(max(0,lh-ih)+before+after)
+            else:
+                overhead=math.ceil(em*.25+before+after+ (lines*lh if s.strip() else 0))
             return Block(p,'image',ih+overhead,forced,keep,lines,image_height=ih,image_width=iw,image_overhead=overhead)
         if p.getElementsByTagNameNS(M,'oMath'):
-            self.warnings.add('math_height_approximate'); h=max(h,math.ceil(lh*2));kind='math'
+            self.warnings.add('math_height_approximate')
+            # A linear OMML expression is not two full lines high; stacked fractions and matrices are.
+            stacked=any(p.getElementsByTagNameNS(M,tag) for tag in ('f','m','eqArr','nary','limLow','limUpp'))
+            h=max(h,math.ceil(lh*((1.8 if stacked else 1.18) if self.precise_inline else (2 if stacked else 1.30))));kind='math'
         if re.match(r'^\s*Рисунок\s+\d',s,re.I):kind='figure_caption'
         if re.match(r'^\s*(?:Таблица|Продолжение таблицы)\s+\d',s,re.I):kind='table_caption'
         return Block(p,kind,h,forced,keep,lines)
@@ -184,7 +261,7 @@ class Model:
                 cm=first(cp,W,'tcMar')
                 def pad(k,default):return number(value(first(cm,W,k),'w'),number(value(first(tm,W,k),'w'),default))
                 cw=max(1,w-pad('left',108)-pad('right',108))
-                h=sum(self.para(p,cw).height for p in children(c,W,'p'))+pad('top',0)+pad('bottom',0)+20
+                h=sum(self.para(p,cw).height for p in children(c,W,'p'))+pad('top',0)+pad('bottom',0)+12
                 if children(c,W,'tbl'):self.warnings.add('nested_table_not_measured')
                 heights[i]=max(heights[i],h)
                 if first(cp,W,'vMerge') is not None:self.warnings.add('vertical_merge_height_approximate')
@@ -197,15 +274,16 @@ class Model:
         """Return page estimates, proposed image sizes, and conservative table breaks.
         The plan is diagnostic only; it does not change document or cached TOC.
         """
-        pg=1;used=0;capacity=0;result=[];page_free={};bookmarks={};items=[];suggestions=[]
+        pg=1;used=0;capacity=0;result=[];page_free={};bookmarks={};items=[];suggestions=[];page_has_content=False
+        column_groups=self.explicit_column_groups() if self.precise_inline else {};skip_until=0
         for n in self.blocks:
             g=self.geometries[n]
             if n.localName=='p':items.append((self.para(n,g.width),g))
             elif n.localName=='tbl':items.append((self.table(n,g.width),g))
             elif n.localName!='sectPr':self.warnings.add('unsupported_body_block:'+n.localName)
         def newpage():
-            nonlocal pg,used
-            page_free[pg]=max(0,capacity-used);pg+=1;used=0
+            nonlocal pg,used,page_has_content
+            page_free[pg]=max(0,capacity-used);pg+=1;used=0;page_has_content=False
         def marks(n):
             for b in n.getElementsByTagNameNS(W,'bookmarkStart'):bookmarks[value(b,'name')]=pg
         def linked_height(i):
@@ -214,31 +292,64 @@ class Model:
             reserve=0
             while i+1<len(items) and items[i][0].keep:
                 current,geometry=items[i];nxt,ng=items[i+1]
-                if nxt.forced or ng!=geometry:break
+                if nxt.forced or ng!=geometry or self.section_starts.get(nxt.node) in ('nextPage','oddPage','evenPage'):break
                 if nxt.kind=='table':
                     reserve+=nxt.height if nxt.keep_table or nxt.height<=ng.height*.60 else sum(nxt.row_heights[:max(2,nxt.header_count+1)])
                     break
+                # Keep-with-next on a heading does not make the entire next
+                # splittable paragraph indivisible. Reserve its first two lines.
+                if (self.precise_inline and nxt.kind=='text' and not nxt.keep
+                        and nxt.lines>3 and not enabled(self.prop(nxt.node,'keepLines'))):
+                    reserve+=math.ceil(nxt.height*2/nxt.lines);break
                 reserve+=nxt.height;i+=1
             return reserve
         for i,(b,g) in enumerate(items):
-            if capacity and capacity!=g.height and used:newpage()
+            if i<skip_until:continue
+            section_type=self.section_starts.get(b.node)
+            # A blank section terminator that spilled onto a fresh page
+            # shares that page with the following next-page section in Word/LO.
+            previous=items[i-1][0] if i else None
+            carrier_only=(self.precise_inline and not page_has_content and previous is not None
+                          and previous.kind=='blank' and first(first(previous.node,W,'pPr'),W,'sectPr') is not None
+                          and section_type=='nextPage')
+            if capacity and (capacity!=g.height or section_type in ('nextPage','oddPage','evenPage')) and used and not carrier_only:newpage()
+            if carrier_only:used=0
             capacity=g.height
+            if section_type in ('oddPage','evenPage'):
+                parity=1 if section_type=='oddPage' else 0
+                if pg%2!=parity:newpage()
             if b.forced and used:newpage()
+            group=column_groups.get(b.node)
+            if group:
+                parts,height=group
+                # If the whole group fits, use parallel flow. Otherwise retain
+                # the ordinary estimate rather than inventing a column split.
+                if height<=capacity-used:
+                    for j,part in enumerate(parts):
+                        marks(part.node)
+                        result.append({'block':i+j,'kind':part.kind,'page':pg,'end_page':pg,'height_twips':part.height,'lines':part.lines,'text':text(part.node)[:100]})
+                        if part.kind!='blank':page_has_content=True
+                    used+=height;skip_until=i+len(parts);continue
             following=items[i+1][0] if i+1<len(items) else None
             rem=capacity-used;h=b.height
             # Image plus caption must fit together. Never crop, never enlarge.
             if b.kind=='image':
                 cap=following.height if following and following.kind=='figure_caption' else 0
-                target=rem-cap-b.image_overhead-120
+                # Include the single required blank paragraph after the caption.
+                if cap and i+2<len(items) and items[i+2][0].kind=='blank' and not items[i+2][0].forced:cap+=items[i+2][0].height
+                target=rem-cap-b.image_overhead-80
                 from .objects import PIC
                 scalable = len(b.node.getElementsByTagNameNS(WP,'inline'))==1 and len(b.node.getElementsByTagNameNS(PIC,'pic'))==1 and not text(b.node).strip()
-                if scalable and target<b.image_height and used and target>=b.image_height*min_scale and b.image_width*target/b.image_height>=5100:
+                if scalable and b.node not in self.column_sections and target<b.image_height and used and target>=b.image_height*min_scale and b.image_width*target/b.image_height>=5100:
                     scale=target/b.image_height;h=target+b.image_overhead
                     suggestions.append({'block':i,'kind':'scale_image','scale':round(scale,4),'page':pg,'height_twips':target,'width_twips':int(b.image_width*scale)})
                 elif h+cap>rem and used:newpage()
                 if h+cap>capacity:self.warnings.add('oversize_image_group')
             elif b.kind=='table':
                 rh=b.row_heights;bounds=b.safe_boundaries
+                # Never place just a repeated header before a page break.
+                if b.header_count and len(rh)>b.header_count:
+                    bounds=tuple(x for x in bounds if x==0 or x>b.header_count)
                 if used and h>rem and h<=capacity and (b.keep_table or (h<=capacity*.60 and len(rh)<=12)) and not protected_table(b.node):newpage()
                 start_page=pg;start_used=used;segments=[];start=0
                 for a,z in zip(bounds,bounds[1:]):
@@ -250,6 +361,7 @@ class Model:
                     for row in children(b.node,W,'tr')[a:z]:marks(row)
                     used+=group
                 segments.append({'page':pg,'first_row':start,'end_row_exclusive':len(rh)})
+                page_has_content=True
                 result.append({'block':i,'kind':b.kind,'page':segments[0]['page'],'end_page':pg,'height_twips':h,'segments':segments,'text':text(b.node)[:100]})
                 if len(segments)>1:suggestions.append({'block':i,'kind':'table_continuation_review','segments':segments})
                 continue
@@ -265,6 +377,7 @@ class Model:
                 if b.kind=='image':self.warnings.add('oversize_image_group');break
                 h-=room;newpage()
             used+=h
+            if b.kind!='blank':page_has_content=True
             result.append({'block':i,'kind':b.kind,'page':start,'end_page':pg,'height_twips':b.height,'lines':b.lines,'text':text(b.node)[:100]})
         page_free[pg]=max(0,capacity-used)
         return {'status':'estimate_only','pages':pg,'free_twips':page_free,'blocks':result,'bookmarks':bookmarks,'suggestions':suggestions,'warnings':sorted(self.warnings)}
@@ -272,7 +385,7 @@ class Model:
 
 def estimate(source,profile,**kwargs):
     from .opc import Package
-    return Model(Package(source),profile).plan(**kwargs)
+    return Model(Package(source),profile,precise_inline=True).plan(**kwargs)
 
 
 def apply_image_plan(package, plan, min_scale=.72, minimum_width_twips=5100):

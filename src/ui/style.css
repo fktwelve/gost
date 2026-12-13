@@ -1,7 +1,7 @@
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
   font-synthesis: none;
-  color-scheme: light dark;
+  color-scheme: only light;
   --canvas: #f3f5f8;
   --surface: #ffffff;
   --subtle: #f6f8fc;
@@ -278,34 +278,14 @@ footer {
   .file-summary { gap: 8px; }
   .file-summary .quiet { padding-inline: 8px; }
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --canvas: #111620;
-    --surface: #1a2230;
-    --subtle: #202b3b;
-    --text: #eef4ff;
-    --muted: #acbbcf;
-    --line: #333f51;
-    --blue: #2469cc;
-    --blue-hover: #3076da;
-    --light-blue: #203756;
-    --green: #96deba;
-    --green-bg: #1b312a;
-    --warning: #f1c47b;
-    --warning-bg: #332b22;
-    --error: #ffabba;
-    --error-bg: #39232b;
-    --shadow: none;
-  }
-  .quiet, .secondary { color: #a9ceff; }
-}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
 }
 
 /* Light workspace */
 :root {
-  color-scheme: light;
+  color-scheme: only light;
   --canvas: #f5f7fb;
   --surface: #fff;
   --subtle: #f6f8fc;
@@ -388,9 +368,13 @@ footer {
 .preview-panel > canvas { display: block; width: 100%; height: auto; }
 .preview-panel > canvas[hidden] { display: none; }
 .preview-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; }
-.word-preview-scroll { max-height: 580px; overflow: auto; color-scheme: light; }
+.word-preview-scroll { max-height: 580px; overflow: auto; color-scheme: only light; }
 .word-preview-scroll[hidden] { display: none; }
 .word-preview-scroll .word-sheet-wrapper { width: max-content; min-width: 100%; }
 @media (max-width: 520px) {
   .word-preview-scroll { max-height: 400px; }
 }
+
+/* Keep the existing light workspace independent of OS appearance. */
+html, body, #root { background-color: var(--canvas); color: var(--text); }
+body, #root { min-height: 100vh; min-height: 100dvh; }

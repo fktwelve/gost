@@ -1,0 +1,247 @@
+"""Semantic normalization and explicit visual contract, independent of input styles."""
+import re
+from .opc import W,M,WP,C,children,first
+from .word import ensure,remove,value,save,element
+from .fields import text_run,has_field
+from .analyze import text,find_cover,protected_front,paragraph_style
+
+CAP=re.compile(r'^\s*(таблица|табл\.?|рисунок|рис\.?)\s*№?\s*((?:[А-ЯЁA-Z]\.|[IVXLCDM]+[-–.])?\d+)\s*(?:[.\-–—:/]\s*)?(.*)$',re.I)
+EQ=re.compile(r'^\s*(?:форм\.?\s*|№\s*)?[\[(]?\s*(\d{1,5})\s*[\])]?\.?\s*$',re.I)
+HEAD=re.compile(r'^(\s*\d{1,3}(?:\.\d{1,3})*)(?:[.)])?\s+(\S.*)$')
+
+def simple(n):
+    return all(c.namespaceURI==W and (c.localName=='pPr' or (c.localName=='r' and all(r.localName in {'rPr','t'} for r in children(c)))) for c in children(n))
+
+def replace(n,s):
+    for r in children(n,W,'r'):n.removeChild(r)
+    n.appendChild(text_run(n,s))
+
+def empty(n):
+    return n.localName=='p' and not text(n).strip() and not n.getElementsByTagNameNS(M,'oMath') and all(c.localName=='pPr' or (c.localName=='r' and all(x.localName in {'rPr','t','br','tab','lastRenderedPageBreak'} for x in children(c))) for c in children(n)) and not n.getElementsByTagNameNS(W,'sectPr')
+
+def adjacent(n,d):
+    x=n.nextSibling if d>0 else n.previousSibling
+    while x is not None and (x.nodeType!=x.ELEMENT_NODE or empty(x)):
+        x=x.nextSibling if d>0 else x.previousSibling
+    return x
+
+def picture(n):return n is not None and n.localName=='p' and not text(n).strip() and bool(n.getElementsByTagNameNS(W,'drawing'))
+
+def prepare(pkg):
+    """Canonicalize only locally verified labels, without touching table/math data."""
+    from .analyze import classify,named_roles
+    doc=pkg.document;body=first(doc.documentElement,W,'body');front=protected_front(body);cover=find_cover(body)
+    if cover:front.update(children(body)[:cover[0]+1])
+    roles=named_roles(pkg); changes=[]
+    # The ministry belongs only on a recognized academic title page. Never invent the institution.
+    if cover:
+        from .title import MINISTRY
+        title_nodes=children(body)[:cover[0]+1]
+        if title_nodes and title_nodes[0].localName=='p' and not protected_front(body):
+            lines=title_nodes[:3]
+            first_text=text(lines[0]).strip()
+            if re.match(r'^мин(?:истерство|обрнауки)',first_text,re.I):
+                if simple(lines[0]):
+                    suffix=re.sub(r'^МИНИСТЕРСТВО\s+НАУКИ\s+И\s+ВЫСШЕГО\s+ОБРАЗОВАНИЯ\s*(?:РОССИЙСКОЙ\s+ФЕДЕРАЦИИ|РФ)?\s*','',first_text,flags=re.I)
+                    # Do not discard university text joined to the ministry paragraph.
+                    if suffix and re.search(r'университет|институт|академи|образовательное',suffix,re.I):
+                        inst=element(body,'p');inst.appendChild(text_run(inst,suffix));body.insertBefore(inst,lines[0].nextSibling);front.add(inst)
+                    replace(lines[0], 'МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ')
+                    if len(lines)>1 and re.fullmatch(r'\s*РОССИЙСКОЙ ФЕДЕРАЦИИ\s*',text(lines[1]),re.I):
+                        pass
+                    else:
+                        line=element(body,'p');line.appendChild(text_run(line,'РОССИЙСКОЙ ФЕДЕРАЦИИ'));body.insertBefore(line,lines[0].nextSibling)
+                    changes.append('ministry_two_lines')
+            elif re.search(r'университет|институт|академи|образовательное учреждение',first_text,re.I):
+                for label in ('МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ','РОССИЙСКОЙ ФЕДЕРАЦИИ'):
+                    line=element(body,'p');line.appendChild(text_run(line,label));body.insertBefore(line,lines[0]);front.add(line)
+                changes.append('ministry_two_lines')
+    # Existing manual TOC is useful evidence of heading roles, independent of decorative styling.
+    b=children(body); toc=next((i for i,n in enumerate(b) if n.localName=='p' and text(n).strip().casefold()=='содержание'),None)
+    if toc is not None:
+        labels=[]
+        for n in b[toc+1:]:
+            m=re.fullmatch(r'(.+?)[.\u2026\s]{3,}(\d+)',text(n).strip()) if n.localName=='p' else None
+            if not m:break
+            labels.append(m[1].strip())
+        norm=lambda x: ' '.join(re.sub(r'^\s*\d+(?:\.\d+)*[.)]?\s+','',x).casefold().rstrip('. ').split())
+        for label in labels:
+            h=HEAD.fullmatch(label)
+            if not h:continue
+            candidates=[n for n in b[toc+1+len(labels):] if n.localName=='p' and norm(text(n))==norm(label) and HEAD.fullmatch(text(n).strip())]
+            if len(candidates)>1:
+                same=[n for n in candidates if HEAD.fullmatch(text(n).strip())[1].strip()==h[1].strip()]
+                if len(same)==1:candidates=same
+            if len(candidates)==1:ensure(ensure(candidates[0],'pPr'),'outlineLvl',{'val':h[1].count('.')})
+    def sentence_case(label):
+        if label.islower():return label[:1].upper()+label[1:]
+        if not label.isupper():return label
+        acronyms={'РФ','СССР','СНГ','США','ЕС','НИУ','РГУ','МЧС','ГОСТ','ГРП','ГДИ','КВД','ПХГ','УКПГ','ДКС','НКТ','СПГ','ТЭК','ВИЭ','НГКМ','МПа','КПа','ОММL'}
+        parts=re.split(r'(\W+)',label)
+        out=''.join(x if x in acronyms else x.lower() for x in parts)
+        return out[:1].upper()+out[1:] if parts[0] not in acronyms else out
+    for n in list(children(body,W,'p')):
+        if n in front:continue
+        t=text(n).strip(); cap=CAP.fullmatch(t)
+        if cap and simple(n):
+            table=cap[1].casefold().startswith('табл'); before=adjacent(n,-1);after=adjacent(n,1)
+            pred=lambda x: x is not None and x.localName=='tbl' if table else picture(x)
+            # Prefer the correct side; move only if opposite neighbour is uniquely suitable.
+            good=after if table else before; bad=before if table else after
+            # Detached caption across one explanatory paragraph: only use a unique
+            # candidate, with no intervening heading, formula, or other caption.
+            if not pred(good) and not pred(bad):
+                near=good
+                if near is not None and near.localName=='p' and not CAP.fullmatch(text(near).strip()) and not near.getElementsByTagNameNS(M,'oMath') and classify(near,roles)[0]=='paragraph':
+                    farther=adjacent(near,1 if table else -1)
+                    if pred(farther):good=farther
+            if pred(good) or pred(bad):
+                label=('Таблица' if table else 'Рисунок')+' '+cap[2]
+                title=sentence_case(cap[3].strip());title=title[:1].upper()+title[1:]
+                replace(n,label+(' – '+title if title else ''))
+                target=good if pred(good) else bad
+                if target is not (after if table else before):
+                    # If the caption was forced onto a separate page, that
+                    # standalone break becomes redundant when it moves.
+                    old=n.previousSibling
+                    while old is not None and old.nodeType!=old.ELEMENT_NODE:old=old.previousSibling
+                    if old is not None and empty(old) and any(value(b,'type')=='page' for b in old.getElementsByTagNameNS(W,'br')):
+                        body.removeChild(old)
+                    body.insertBefore(n,target if table else target.nextSibling)
+                changes.append('caption_canonicalized')
+            continue
+        # Number labels attached to native display math, not ordinary inline formulae.
+        if n.getElementsByTagNameNS(M,'oMath') and EQ.fullmatch(t) and all(c.namespaceURI==M or c.localName=='pPr' or (c.localName=='r' and all(r.localName in {'rPr','t','tab'} for r in children(c))) for c in children(n)):
+            number=EQ.fullmatch(t)[1];replace(n,'('+number+')');changes.append('equation_label_canonicalized');continue
+        role,level,_=classify(n,roles); h=HEAD.fullmatch(t)
+        if not h and simple(n) and (t.isupper() or t.islower()) and role in {'heading','unnumbered_heading','appendix','unnumbered_subheading'}:
+            label=sentence_case(t)
+            if role=='appendix':label=re.sub(r'([а-яa-z])$',lambda m:m[1].upper(),label) if ' ' in label else label
+            if label!=t:replace(n,label);changes.append('heading_case_normalized')
+        if h and simple(n) and role in {'heading','candidate_heading'}:
+            label=sentence_case(h[2])
+            canonical=h[1].strip()+'. '+label
+            if canonical!=t:replace(n,canonical);changes.append('heading_canonicalized')
+            ensure(ensure(n,'pPr'),'outlineLvl',{'val':h[1].count('.')})
+    # Remove redundant standalone manual page breaks immediately before a known heading / TOC.
+    for n in list(children(body,W,'p')):
+        if n in front or not empty(n) or not any(value(b,'type')=='page' for b in n.getElementsByTagNameNS(W,'br')):continue
+        nxt=adjacent(n,1)
+        if nxt is not None and nxt.localName=='p' and (classify(nxt,roles)[0] in {'heading','unnumbered_heading','appendix','toc'}):
+            body.removeChild(n);changes.append('redundant_page_break_removed')
+    # Remove standalone hard breaks introduced by detached captions, or in front of
+    # a continuous section boundary. The layout engine supplies the actual breaks.
+    for n in list(children(body,W,'p')):
+        if n in front or not empty(n) or not any(value(b,'type')=='page' for b in n.getElementsByTagNameNS(W,'br')):continue
+        a=adjacent(n,-1);b=adjacent(n,1)
+        if (a is not None and (picture(a) or CAP.fullmatch(text(a).strip()))) or (b is not None and (picture(b) or CAP.fullmatch(text(b).strip()) or b.getElementsByTagNameNS(W,'sectPr'))):
+            body.removeChild(n);changes.append('object_break_removed')
+    save(pkg,pkg.main,doc);return changes
+
+
+def visual_contract(pkg,profile):
+    """Explicit formatting overrides inherited/direct decoration; keep mathematical indices."""
+    from .styles import formatting,add_tab
+    from .analyze import named_roles
+    doc=pkg.document;body=first(doc.documentElement,W,'body');front=protected_front(body);cover=find_cover(body)
+    if cover:front.update(children(body)[:cover[0]+1])
+    roles=named_roles(pkg)
+    def run_format(rp,bold=False):
+        remove(rp,'rStyle','highlight','shd','bdr','caps','smallCaps','strike','dstrike','outline','shadow','emboss','imprint','effect','w','spacing','position','fitText','kern')
+        formatting(rp,profile['font'],profile['font_half_points'])
+        for k,v in [('b',int(bold)),('bCs',int(bold)),('i',0),('iCs',0),('u','none'),('caps',0),('smallCaps',0),('strike',0),('dstrike',0)]:ensure(rp,k,{'val':v})
+        ensure(rp,'highlight',{'val':'none'})
+    # Delete purely decorative filler only where a new-page heading already supplies the break.
+    for n in list(children(body,W,'p')):
+        if n in front or not empty(n):continue
+        nxt=adjacent(n,1)
+        if nxt is not None and nxt.localName=='p' and value(first(first(nxt,W,'pPr'),W,'pageBreakBefore'))=='1':body.removeChild(n)
+    # Notes are body content, not part of the generated contents page.
+    blocks=children(body)
+    for i, n in enumerate(blocks):
+        if n.localName!='p' or not re.match(r'^\s*Примечание:',text(n),re.I):continue
+        j=i-1
+        while j>=0 and empty(blocks[j]):j-=1
+        if j>=0 and re.search(r'TOC[1-9]$',paragraph_style(blocks[j])):
+            intro=next((x for x in blocks[i+1:] if x.localName=='p' and text(x).strip().casefold()=='введение'),None)
+            if intro is not None:
+                for k in range(j+1,i):body.removeChild(blocks[k])
+                body.insertBefore(n,intro.nextSibling)
+                ensure(ensure(n,'pPr'),'pageBreakBefore',{'val':0})
+    in_people=False
+    for block in children(body):
+        if block in front:
+            # Keep complex institutional forms, signatures and embedded objects intact.
+            # Simple cover paragraphs may still have imported run-level decoration.
+            if cover and not protected_front(body) and block.localName=='p' and text(block).strip():
+                pp=ensure(block,'pPr'); role=paragraph_style(block); t=text(block).strip()
+                is_person=bool(re.match(r'^(?:выполнил[аи]?|проверил[аи]?|студент(?:ка)?(?:\s+группы)?)\b',t,re.I))
+                if is_person or re.match(r'^исполнитель\b',t,re.I):in_people=True
+                if in_people and block is not cover[1]:ensure(pp,'jc',{'val':'right'})
+                else:ensure(pp,'jc',{'val':'center'})
+                ensure(pp,'ind',{'left':0,'right':0,'firstLine':0})
+                if re.match(r'^(?:расч[её]тно[-–]графическая работа|отч[её]т\s+по\s+)',t,re.I):
+                    role='FKTitleWork'
+                    ensure(pp,'spacing',{'before':1300,'after':0,'line':360,'lineRule':'auto'})
+                if is_person and re.match(r'^выполнил|^проверила.*исполнитель',t,re.I):
+                    ensure(pp,'spacing',{'before':800,'after':0,'line':360,'lineRule':'auto'})
+                # Explicit cover style, not the incoming random alignment.
+                if t.startswith('МИНИСТЕРСТВО НАУКИ') or t=='РОССИЙСКОЙ ФЕДЕРАЦИИ':
+                    ensure(pp,'spacing',{'before':0,'after':0,'line':360,'lineRule':'auto'})
+
+                for run in block.getElementsByTagNameNS(W,'r'):
+                    if not run.getElementsByTagNameNS(W,'drawing'):run_format(ensure(run,'rPr'),role.endswith('FKTitleWork'))
+            continue
+        for p in ([block] if block.localName=='p' else list(block.getElementsByTagNameNS(W,'p'))):
+            style=paragraph_style(p);t=text(p); pp=ensure(p,'pPr');cell=block.localName=='tbl';cap=CAP.fullmatch(t.strip()); cont=bool(re.match(r'^Продолжение таблицы\s+',t,re.I)); fig=picture(p)
+            toc=bool(re.search(r'TOC[1-9]$',style)); header=style.endswith('FKTOCHeader'); heading=style in roles and not toc and not header
+            eq=bool(p.getElementsByTagNameNS(M,'oMath')) and bool(EQ.fullmatch(t.strip()))
+            remove(pp,'shd','pBdr','mirrorIndents','contextualSpacing')
+            ensure(pp,'snapToGrid',{'val':0});ensure(pp,'adjustRightInd',{'val':0})
+            if cell or cap or cont or fig or eq:
+                remove(pp,'ind');ensure(pp,'ind',{'left':0,'right':0,'firstLine':0})
+                ensure(pp,'spacing',{'before':0,'after':0,'line':240,'lineRule':'auto','beforeAutospacing':0,'afterAutospacing':0})
+                ensure(pp,'jc',{'val':'left' if eq or cont or (cap and cap[1].casefold().startswith('табл')) else 'center'})
+                if cell or fig or eq:ensure(pp,'pageBreakBefore',{'val':0})
+            if eq:
+                remove(pp,'tabs');add_tab(pp,profile['object_width_twips']//2,'center');add_tab(pp,profile['object_width_twips'],'right')
+                # Existing field runs and bookmarks remain; rebuild tabs only.
+                for r in children(p,W,'r'):
+                    remove(r,'tab')
+                math=next((x for x in children(p) if x.namespaceURI==M and x.localName=='oMath'),None)
+                if math is not None:
+                    for anchor in (math,math.nextSibling):
+                        r=element(p,'r');r.appendChild(element(r,'tab'));p.insertBefore(r,anchor)
+            if not (cell or cap or cont or fig or eq or heading or toc or header) and not re.search(r'FKTitle|FKBlank',style):
+                remove(pp,'ind');ensure(pp,'ind',{'left':0,'right':0,'firstLine':profile['first_line_twips']});ensure(pp,'jc',{'val':'both'});ensure(pp,'spacing',{'before':0,'after':0,'line':360,'lineRule':'auto','beforeAutospacing':0,'afterAutospacing':0});ensure(pp,'pageBreakBefore',{'val':0})
+            run_format(ensure(pp,'rPr'),heading or header)
+            if not cell and not t.strip() and p.getElementsByTagNameNS(W,'sectPr') and not p.getElementsByTagNameNS(W,'drawing'):
+                # The required paragraph carrying a section break is not a blank line of text.
+                ensure(pp,'spacing',{'before':0,'after':0,'line':40,'lineRule':'exact'})
+                ensure(pp,'keepNext',{'val':0})
+            if empty(p) and style.endswith('FKBlank') and not cell:
+                ensure(pp,'spacing',{'before':0,'after':0,'line':120,'lineRule':'exact'})
+                ensure(pp,'keepNext',{'val':0})
+            offset=0
+            # Caption label only: previous pass already splits runs; detect prefix length.
+            prefix=re.match(r'^\s*(?:Таблица|Рисунок|Продолжение таблицы)\s+(?:[А-ЯЁA-Z]\.)?\d+',t,re.I)
+            for run in p.getElementsByTagNameNS(W,'r'):
+                # Native OMML's internal Word runs, if any, are protected.
+                ancestor=run.parentNode;inside=False
+                while ancestor is not None and ancestor is not p:
+                    if ancestor.namespaceURI==M:inside=True;break
+                    ancestor=ancestor.parentNode
+                if inside:continue
+                content=text(run); bold=heading or header or bool((cap or cont) and prefix and offset<=prefix.end() and offset+len(content)<=prefix.end());offset+=len(content)
+                run_format(ensure(run,'rPr'),bold)
+        if block.localName=='tbl':
+            for cell in block.getElementsByTagNameNS(W,'tc'):
+                ps=children(cell,W,'p')
+                if any(not empty(x) for x in ps):
+                    for x in ps:
+                        if empty(x):cell.removeChild(x)
+            for n in block.getElementsByTagNameNS(W,'shd'):
+                for a in list(n.attributes.values()):n.removeAttributeNode(a)
+                from .word import attr
+                attr(n,'val','clear');attr(n,'fill','FFFFFF')
+    save(pkg,pkg.main,doc)

@@ -1,18 +1,26 @@
 """Conservative, pure-Python table fragmentation. Never clone unique objects."""
-import re
+import re,math
 from .opc import W,M,children,first,PackageError
 from .word import ensure,element,save,value
 from .analyze import text,protected_front,paragraph_style
 from .integrity import fingerprint,table_semantics
 from .fields import text_run
-from .page_model import Model,protected_table
+from .page_model import Model,protected_table,apply_image_plan
 
 
 def add_continuations(pkg,profile):
     model=Model(pkg,profile);body=model.body;front=protected_front(body);changes=[]
     original_tables=list(pkg.document.getElementsByTagNameNS(W,'tbl')); replacements={}
+    layout=model.plan(min_scale=1); flow=[n for n in model.blocks if n.localName in ('p','tbl')]
+    positions={flow[r['block']]:r for r in layout['blocks'] if r['block']<len(flow)}
+    dirty=False
     for table in children(body,W,'tbl'):
-        if table in front or protected_table(table) or table.getElementsByTagNameNS(W,'tbl'):continue
+        # Replan only after earlier tables have actually been fragmented.
+        if dirty:
+            model=Model(pkg,profile);layout=model.plan(min_scale=1);flow=[n for n in model.blocks if n.localName in ('p','tbl')]
+            positions={flow[r['block']]:r for r in layout['blocks'] if r['block']<len(flow)}
+            dirty=False
+        if table in front or table in model.column_sections or protected_table(table) or table.getElementsByTagNameNS(W,'tbl'):continue
         if value(first(first(table,W,'tblPr'),W,'tblCaption'))=='Формула fkgost':continue
         cap=table.previousSibling
         while cap is not None and cap.nodeType!=cap.ELEMENT_NODE:cap=cap.previousSibling
@@ -20,11 +28,44 @@ def add_continuations(pkg,profile):
         match=re.match(r'^\s*(?:Таблица|Продолжение таблицы)\s+((?:[А-ЯЁA-Z]\.)?\d+)\b',text(cap),re.I)
         if not match:continue
         g=model.geometries[table];block=model.table(table,g.width); ch=model.para(cap,g.width).height
-        if block.height+ch<=g.height*.98:continue
         rows=children(table,W,'tr');headers=rows[:block.header_count];rh=block.row_heights
+        # A long table can fit alone yet strand a short closing paragraph on a
+        # nearly empty following page. Preserve that paragraph with a meaningful
+        # continuation instead of leaving a page containing only a few lines.
+        pos=positions.get(table,{}); tail=table.nextSibling
+        while tail is not None and (tail.nodeType!=tail.ELEMENT_NODE or (tail.localName=='p' and not text(tail).strip() and not tail.getElementsByTagNameNS(W,'drawing') and not tail.getElementsByTagNameNS(W,'sectPr'))):tail=tail.nextSibling
+        tailpos=positions.get(tail,{})
+        orphan=(len(rows)>=20 and pos.get('page')==pos.get('end_page') and tail is not None and tail.localName=='p' and tailpos.get('kind')=='text' and 1<=tailpos.get('lines',0)<=5 and tailpos.get('page',0)>pos.get('end_page',0) and layout['free_twips'].get(tailpos.get('page'),0)>g.height*.65 and not model.para(tail,g.width).forced)
+        # Use the available part of the preceding sheet instead of keeping a
+        # large table whole when it would leave most of that sheet blank.
+        prior_page=pos.get('page',0)-1
+        preceding_free=layout['free_twips'].get(prior_page,0)
+        partial=(len(rows)>=25 and pos.get('page')==pos.get('end_page') and prior_page>=3 and preceding_free>g.height*.40 and positions.get(cap,{}).get('page')==pos.get('page') and not model.para(cap,g.width).forced)
+        if model.section_starts.get(cap) in ('nextPage','oddPage','evenPage') or model.section_starts.get(table) in ('nextPage','oddPage','evenPage'):partial=False
+        if len(pos.get('segments',[]))<=1 and block.height+ch<=g.height*.98 and not orphan and not partial:continue
         if headers and (any(r.getElementsByTagNameNS(W,t) for r in headers for t in ('bookmarkStart','bookmarkEnd','fldChar','fldSimple','drawing','object','hyperlink','commentRangeStart','commentRangeEnd','commentReference','footnoteReference','endnoteReference','vMerge','ins','del','sdt')) or any(r.getElementsByTagNameNS(M,'oMath') for r in headers)):continue
-        limit=int(g.height*.95)-max(ch,420)-180; header_height=sum(rh[:len(headers)])
+        gap_height=math.ceil(profile['font_half_points']*10*1.14)
+        limit=g.height-max(ch,340)-gap_height; header_height=sum(rh[:len(headers)])
         start=0;chunks=[]
+        if orphan:
+            # Move only the minimum safe number of data rows needed to attach
+            # the conclusion. Do not arbitrarily reserve a quarter of a table.
+            target=len(rows)-2
+            candidates=[e for e in block.safe_boundaries if len(headers)+2<=e<=target and sum(rh[:e])+ch+gap_height<=g.height and sum(rh[e:])+header_height+tailpos['height_twips']+ch+gap_height<=g.height]
+            if candidates:
+                cut=max(candidates);chunks=[(0,cut),(cut,len(rows))];start=len(rows)
+        if partial and not orphan:
+            candidates=[e for e in block.safe_boundaries if len(headers)+2<=e<=len(rows)-2 and sum(rh[:e])+ch+gap_height+40<=preceding_free]
+            if candidates:
+                cut=max(candidates);chunks=[(0,cut)];start=cut
+            else:continue
+        if not chunks and len(pos.get('segments',[]))>1:
+            seg=pos['segments'][0];pg=seg['page'];end=seg['end_row_exclusive']
+            free=layout['free_twips'].get(pg,0)
+            # Use measured remainder on the actual first page; allow for one mandatory gap.
+            budget=sum(rh[:end])+free-gap_height
+            candidates=[e for e in block.safe_boundaries if len(headers)+2<=e<len(rows)-1 and sum(rh[:e])<=budget]
+            if candidates:cut=max(candidates);chunks=[(0,cut)];start=cut
         while start<len(rows):
             budget=limit-(header_height if start else 0)
             candidates=[end for end in block.safe_boundaries if end>start and end>=len(headers)+2 and sum(rh[start:end])<=budget]
@@ -63,8 +104,56 @@ def add_continuations(pkg,profile):
             for i,row in enumerate(rr):
                 ensure(ensure(row,'trPr'),'cantSplit',{'val':1})
                 for cell in children(row,W,'tc'):
-                    for p in children(cell,W,'p'):ensure(ensure(p,'pPr'),'keepNext',{'val':int(i<len(rr)-1)})
-        replacements[table]=fragments;changes.append({'table':match[1],'rows':len(rows),'fragments':len(fragments),'repeated_header_rows':len(headers)*(len(fragments)-1)})
+                    for p in children(cell,W,'p'):ensure(ensure(p,'pPr'),'keepNext',{'val':int(i < len(headers))})
+        dirty=True;replacements[table]=fragments;changes.append({'table':match[1],'rows':len(rows),'fragments':len(fragments),'repeated_header_rows':len(headers)*(len(fragments)-1)})
     if list(pkg.document.getElementsByTagNameNS(W,'tbl'))!=[f for t in original_tables for f in replacements.get(t,[t])]:raise PackageError('Нарушена последовательность таблиц.')
     save(pkg,pkg.main,pkg.document)
     return changes,table_semantics(pkg.document)
+
+
+def reclaim_for_next_row(pkg,profile):
+    """Use at most 5% of a preceding raster figure to gain one complete row.
+    Recalculate the entire plan and accept only a better first fragment without
+    increasing the estimated page count. No font or margin manipulation.
+    """
+    applied=[]; seen=set()
+    for _ in range(8):
+        model=Model(pkg,profile);plan=model.plan(min_scale=1)
+        nodes=[n for n in model.blocks if n.localName in ('p','tbl')]
+        proposal=None
+        for pos in plan['blocks']:
+            if pos['kind']!='table' or len(pos.get('segments',[]))<2:continue
+            node=nodes[pos['block']]
+            if node in seen or node in model.column_sections or protected_table(node):continue
+            seen.add(node);g=model.geometries[node];b=model.table(node,g.width)
+            if len(b.row_heights)<20:continue
+            seg=pos['segments'][0];end=seg['end_row_exclusive'];page=seg['page']
+            if seg['first_row']!=0:continue
+            gap=math.ceil(profile['font_half_points']*10*1.14)
+            budget=sum(b.row_heights[:end])+plan['free_twips'].get(page,0)-gap
+            candidates=[e for e in b.safe_boundaries if b.header_count+2<=e<len(b.row_heights)-1]
+            current=max((e for e in candidates if sum(b.row_heights[:e])<=budget),default=0)
+            nxt=min((e for e in candidates if e>current),default=0)
+            if not current or not nxt:continue
+            deficit=sum(b.row_heights[:nxt])-budget+40
+            for image in reversed(plan['blocks'][:pos['block']]):
+                if image['page']!=page:break
+                if image['kind']!='image':continue
+                para=nodes[image['block']];ib=model.para(para,g.width)
+                if ib.image_height<=0 or deficit<=0 or deficit>min(ib.image_height*.05,170):continue
+                candidate={'block':image['block'],'kind':'scale_image','height_twips':ib.image_height-deficit}
+                from .opc import Package
+                trial=Package(pkg.write())
+                if not apply_image_plan(trial,{'suggestions':[candidate]},min_scale=.95):continue
+                tm=Model(trial,profile);tp=tm.plan(min_scale=1)
+                new=next((x for x in tp['blocks'] if x['block']==pos['block']),{})
+                segments=new.get('segments',[])
+                if not segments or segments[0]['page']!=page or tp['pages']>plan['pages']:continue
+                newend=segments[0]['end_row_exclusive']
+                newbudget=sum(b.row_heights[:newend])+tp['free_twips'].get(page,0)-gap
+                if newbudget<sum(b.row_heights[:nxt]):continue
+                proposal=candidate;break
+            if proposal:break
+        if proposal is None:break
+        applied.extend(apply_image_plan(pkg,{'suggestions':[proposal]},min_scale=.95))
+    return applied

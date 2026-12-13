@@ -1,0 +1,10 @@
+{
+  "version": "full-16",
+  "ready": false,
+  "blockers": [
+    "Production npm/Vite build: registry DNS unavailable; Chromium navigation blocked by administrator. Real browser checks remain mandatory.",
+    "Browser PDF regional import still experimental and not equivalent to local PDF import.",
+    "Protected forms preserve source title layout and signatures; sparse-page candidates require visual acceptance.",
+    "Microsoft Word and Safari on macOS and iOS need final acceptance."
+  ]
+}
