@@ -156,7 +156,8 @@ def _in_cell_properties(node, cell):
 
 def format_table(table, width, ids, profile=None):
     profile = profile or {"font_half_points": 28}
-    trim_invisible_right_grid(table)
+    if not profile.get("preserve_table_grid", False):
+        trim_invisible_right_grid(table)
     grid = first(table, W, "tblGrid")
     columns = children(grid, W, "gridCol") if grid else []
     widths = [positive(value(column, "w")) for column in columns]

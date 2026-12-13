@@ -2,12 +2,13 @@
 import re
 from .opc import Package,W,WP,C,children,first
 from .objects import PIC
-from .analyze import text, find_cover, protected_front, paragraph_style
+from .analyze import text, visible_text, find_cover, protected_front, paragraph_style, bibliography_heading
 from .word import ensure,element,save,value,remove
 
 def normalize(source):
     p=Package(source); doc=p.document; body=first(doc.documentElement,W,'body'); changes=[]
-    for marker in list(doc.getElementsByTagNameNS(W,"lastRenderedPageBreak")):marker.parentNode.removeChild(marker)
+    for tag in ("lastRenderedPageBreak", "proofErr"):
+        for marker in list(doc.getElementsByTagNameNS(W,tag)):marker.parentNode.removeChild(marker)
     # Floating charts and photographs in body paragraphs are flow content only if
     # they contain a single supported object, with no shape/textbox or group.
     cover=find_cover(body); front=protected_front(body)
@@ -56,42 +57,64 @@ def normalize(source):
             n,match,run=candidates[0];heading=element(body,'p');heading.appendChild(trimmed_run(run,match[1]));body.insertBefore(heading,n)
             if not replace_range(n,0,match.end(),[]):raise ValueError('Cannot split assignment label safely')
             changes.append('inline_assignment_heading_split')
+    # Find the manual contents as a structural region before classifying headings.
+    # Blank separators and existing heading styles are common in malformed TOCs.
+    from .toc import manual_toc_region
+    from .fields import has_field, text_run
+    region=manual_toc_region(body)
+    if region and not has_field(doc,'TOC'):
+        header, rows, end = region
+        blocks=children(body); later=blocks[end:]; matched=[]
+        norm=lambda s: 'список литературы' if bibliography_heading(s) else ' '.join(re.sub(r'^\s*\d+(?:\.\d+)*[.)]?\s+','',s).casefold().rstrip('. ').split())
+        prefix=lambda s: re.match(r'^\s*(\d+(?:\.\d+)*)(?:[.)])?\s+',s)
+        for row,label in rows:
+            candidates=[x for x in later if x.localName=='p' and norm(visible_text(x))==norm(label)]
+            if len(candidates)>1:
+                source_num=prefix(label)
+                same=[x for x in candidates if source_num and prefix(text(x)) and prefix(text(x))[1]==source_num[1]]
+                if len(same)==1:candidates=same
+                else:
+                    explicit=[x for x in candidates if re.fullmatch(r'Heading[1-9]',paragraph_style(x),re.I)]
+                    if len(explicit)==1:candidates=explicit
+            if len(candidates)!=1:break
+            matched.append(candidates[0])
+        if len(matched)==len(rows) and len(set(matched))==len(rows) and [later.index(x) for x in matched]==sorted(later.index(x) for x in matched):
+            for x,(_,label) in zip(matched,rows):
+                m=prefix(label);ensure(ensure(x,'pPr'),'outlineLvl',{'val':m[1].count('.') if m else 0})
+                prev=x.previousSibling
+                while prev is not None and prev.nodeType!=prev.ELEMENT_NODE:prev=prev.previousSibling
+                if prev is not None and prev.localName=='p' and not text(prev).strip() and not any(prev.getElementsByTagNameNS(W,k) for k in ('drawing','sectPr','fldChar','bookmarkStart','bookmarkEnd','object')):
+                    if any(value(b,'type')=='page' for b in prev.getElementsByTagNameNS(W,'br')):body.removeChild(prev)
+            for x,_ in rows:body.removeChild(x)
+            body.removeChild(header);changes.append('manual_toc_matched_to_headings')
+        else:
+            # Missing targets (often a scan) cannot become clickable headings.
+            # Keep source entries, never promote them to body headings.
+            from .strict import simple, replace
+            if simple(header):replace(header,'Содержание')
+            for x,label in rows:
+                if bibliography_heading(label):
+                    # Retain the original page suffix/leader. Do not invent a
+                    # target when other manual rows cannot be resolved.
+                    raw=text(x); m_label=re.match(r'^\s*'+re.escape(label),raw)
+                    if m_label and label!='Список литературы' and replace_range(x,0,m_label.end(),[text_run(x,'Список литературы')]):
+                        changes.append('bibliography_heading_canonicalized')
+                pp=ensure(x,'pPr');m=prefix(label);level=min(3,m[1].count('.')+1) if m else 1
+                ensure(pp,'pStyle',{'val':'TOC'+str(level)})
+                ensure(pp,'outlineLvl',{'val':9});ensure(pp,'numPr');ensure(first(pp,W,'numPr'),'numId',{'val':0})
+            changes.append('manual_toc_unmatched_preserved')
     from .strict import prepare
     changes.extend(prepare(p))
-    blocks=children(body); header=next((i for i,x in enumerate(blocks) if x.localName=='p' and text(x).strip().casefold()=='содержание'),None)
-    if header is not None:
-        rows=[]
-        for x in blocks[header+1:]:
-            if x.localName!='p':break
-            t=text(x).strip(); m=re.fullmatch(r'(.+?)[.\u2026\s]{3,}(\d+)',t)
-            if not m:break
-            if x.getElementsByTagNameNS(W,'drawing') or x.getElementsByTagNameNS(W,'hyperlink') or x.getElementsByTagNameNS(W,'fldChar'):break
-            rows.append((x,m.group(1).strip()))
-        if len(rows)>=2:
-            norm=lambda s: ' '.join(re.sub(r'^\s*\d+(?:\.\d+)*[.)]?\s+','',s).casefold().rstrip('. ').split())
-            later=blocks[header+1+len(rows):]; matched=[]
-            for row,label in rows:
-                candidates=[x for x in later if x.localName=='p' and norm(text(x))==norm(label)]
-                if len(candidates)>1:
-                    prefix=lambda s: re.match(r'^\s*(\d+(?:\.\d+)*)(?:[.)])?\s+',s)
-                    source_num=prefix(label)
-                    same=[x for x in candidates if source_num and prefix(text(x)) and prefix(text(x))[1]==source_num[1]]
-                    if len(same)==1:candidates=same
-                    else:
-                        explicit=[x for x in candidates if re.fullmatch(r'Heading[1-9]',paragraph_style(x),re.I)]
-                        if len(explicit)==1:candidates=explicit
-                if len(candidates)!=1:break
-                matched.append(candidates[0])
-            if len(matched)==len(rows) and len(set(matched))==len(rows) and [later.index(x) for x in matched]==sorted(later.index(x) for x in matched):
-                for x in matched:
-                    m=re.match(r'^\s*(\d+(?:\.\d+)*)(?:[.)])?\s+',text(x)); ensure(ensure(x,'pPr'),'outlineLvl',{'val':m[1].count('.') if m else 0})
-                    # avoid duplicate hard page breaks before a heading
-                    prev=x.previousSibling
-                    while prev is not None and prev.nodeType!=prev.ELEMENT_NODE:prev=prev.previousSibling
-                    if prev is not None and prev.localName=='p' and not text(prev).strip() and not any(prev.getElementsByTagNameNS(W,k) for k in ('drawing','sectPr','fldChar','bookmarkStart','bookmarkEnd','object')):
-                        if any(value(b,'type')=='page' for b in prev.getElementsByTagNameNS(W,'br')):body.removeChild(prev)
-                for x,_ in rows:body.removeChild(x)
-                body.removeChild(blocks[header]);changes.append('manual_toc_matched_to_headings')
+    # Cached automatic contents: only change an exact alias when its internal
+    # hyperlink resolves to the actual bibliography heading. Keep page fields.
+    from .strict import replace_heading_label
+    anchors={value(b,'name'):b.parentNode for b in doc.getElementsByTagNameNS(W,'bookmarkStart')}
+    for link in doc.getElementsByTagNameNS(W,'hyperlink'):
+        anchor=value(link,'anchor'); target=anchors.get(anchor)
+        if not anchor.startswith(('_Toc','fk_toc_')) or target is None or target.localName!='p':continue
+        if not re.fullmatch(r'(?:FK_)*TOC[1-9]',paragraph_style(link.parentNode),re.I) and not has_field(link.parentNode,'PAGEREF'):continue
+        if text(target).strip()!='Список литературы' or not bibliography_heading(visible_text(link)) or text(link).strip()=='Список литературы':continue
+        if replace_heading_label(link,'Список литературы'):changes.append('bibliography_heading_canonicalized')
     # A caption after a table is not a caption for a later table.
     for table in list(children(body,W,'tbl')):
         if table in front: continue

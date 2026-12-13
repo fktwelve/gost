@@ -13,9 +13,9 @@ from .integrity import validate,table_semantics
 from .continuations import add_continuations
 
 
-def _prepare(source):
+def _prepare(source, original=None):
     normalized, warnings = normalize(source)
-    original, out = Package(source), Package(normalized)
+    original, out = original or Package(source), Package(normalized)
     for ns,tag in [(W,'drawing'),(W,'object'),(M,'oMath'),(C,'chart')]:
         if len(original.document.getElementsByTagNameNS(ns,tag)) != len(out.document.getElementsByTagNameNS(ns,tag)):
             raise PackageError('Нарушена сохранность объектов при подготовке.')
@@ -28,8 +28,12 @@ def _prepare(source):
 
 
 def analyze(source, profile=None):
-    normalized, warnings=_prepare(source)
+    from .analyze import analyze_package
+    raw=Package(source);raw_map=analyze_package(raw)
+    normalized, warnings=_prepare(source,raw)
     out=pipeline.analyze(normalized,profile)
+    out['source_blocks']=raw_map['blocks']
+    out['normalization_warnings']=warnings
     out['source_digest']=hashlib.sha256(source).hexdigest()
     out['warnings']=list(dict.fromkeys(out['warnings']+warnings))
     return out
@@ -294,8 +298,15 @@ def _fill_cache(package, pages, profile):
             if run.nodeType==run.ELEMENT_NODE:
                 kind=value(first(run,W,'fldChar'),'fldCharType')
                 if kind=='end':
-                    for n in targets:n.parentNode.removeChild(n)
-                    replacement=text_run(parent,str(pages[m[1]]))
+                    new_value=str(pages[m[1]])
+                    if ''.join(text_code(n) for n in targets)==new_value:
+                        break
+                    for n in targets:
+                        old_run=n.parentNode
+                        old_run.removeChild(n)
+                        if all(x.localName=='rPr' for x in children(old_run)):
+                            old_run.parentNode.removeChild(old_run)
+                    replacement=text_run(parent,new_value)
                     props=ensure(replacement,'rPr')
                     formatting(props,profile['font'],profile['font_half_points'])
                     for tag,val in [('i',0),('iCs',0),('b',0),('bCs',0),('u','none'),('highlight','none'),('caps',0),('smallCaps',0)]:ensure(props,tag,{'val':val})
@@ -313,14 +324,18 @@ def text_code(n):
 
 def format_docx(source,profile,options=None):
     options=dict(options or {})
+    profile=dict(profile, preserve_table_grid=True)
     if options.get('source_digest') and options['source_digest']!=hashlib.sha256(source).hexdigest():
         raise PackageError('Документ изменился. Повторите анализ.')
-    normalized,warnings=_prepare(source)
+    from .analyze import analyze_package
+    raw=Package(source);raw_map=analyze_package(raw)
+    normalized,warnings=_prepare(source,raw)
     options.pop('source_digest',None)
     # Generate contents for recognizable reports even if the source lacks it.
     # Preserve genuinely unstructured notes; explicit toc=False remains respected.
-    raw=Package(source); body=first(raw.document.documentElement,W,'body')
-    had_toc=has_field(raw.document,'TOC') or any(n.localName=='p' and text(n).strip().casefold()=='содержание' for n in children(body))
+    body=first(raw.document.documentElement,W,'body')
+    from .toc import toc_header_label
+    had_toc=has_field(raw.document,'TOC') or any(n.localName=='p' and toc_header_label(text(n)) for n in children(body))
     if not had_toc and not options.get('force_toc',False):
         from .analyze import analyze_package
         headings=[b for b in analyze_package(Package(normalized))['blocks'] if b['kind'] in {'heading','unnumbered_heading','appendix'} and b['level']==1]
@@ -330,26 +345,21 @@ def format_docx(source,profile,options=None):
             profile=dict(profile,chapter_new_page=False)
         else:
             profile=dict(profile,chapter_new_page=True)
-    result=pipeline.format_docx(normalized,profile,options)
+    # Freeze recognition before style application. Report raw and normalized
+    # maps separately; overrides use the normalized IDs shown by analyze().
+    from .analyze import analyze_package
+    prepared=Package(normalized);recognition=analyze_package(prepared)
+    recognition['source_digest']=hashlib.sha256(normalized).hexdigest()
+    options.setdefault('round_table_values',False)
+    result=pipeline.format_docx(normalized,profile,options,recognition=recognition,package=prepared)
     base=result['bytes'];pkg=Package(base)
     from .strict import visual_contract
     visual_contract(pkg,profile)
     from .cover_contract import normalize_cover,isolate_contents
-    normalize_cover(pkg,profile)
+    normalize_cover(pkg,profile,missing_placeholders=options.get("legacy_title_placeholders",False))
     isolate_contents(pkg,profile)
-    from .bibliography import HEADINGS as bibliography_headings
-    protected=protected_front(first(pkg.document.documentElement,W,'body'))
-    for node in children(first(pkg.document.documentElement,W,'body'),W,'p'):
-        if node in protected:continue
-        label=' '.join(text(node).casefold().split())
-        if label in (bibliography_headings | {'список использованных источников', 'список источников'}) and not paragraph_style(node).startswith('TOC'):
-            props=ensure(node,'pPr')
-            ensure(ensure(props,'numPr'),'numId',{'val':0})
-        elif label=='содержание' and not paragraph_style(node).startswith('TOC') and has_field(pkg.document,'TOC'):
-            props=ensure(node,'pPr')
-            ensure(props,'jc',{'val':'center'})
-            for run_props in [ensure(props,'rPr'),*(ensure(r,'rPr') for r in children(node,W,'r'))]:
-                ensure(run_props,'b',{'val':1});ensure(run_props,'bCs',{'val':1})
+    from .cover_contract import enforce_title_sizes
+    enforce_title_sizes(pkg,profile)
     _place_cover_city(pkg,profile)
     _fit_protected_cover(pkg,profile)
     # Suppress only unmistakable draft-only headers; retain unrelated header contents.
@@ -385,10 +395,20 @@ def format_docx(source,profile,options=None):
     for _ in range(3):
         plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)
         if not _fill_cache(pkg,plan['bookmarks'],profile):break
-    plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)
+    else:
+        plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)
     output=pkg.write()
     audit=validate(base,output,{'expected_tables':expected_tables})
     if audit['status']!='PASS':raise PackageError('Не пройдена проверка после расчёта страниц: '+str(audit['checks']))
     result.update(bytes=output,audit=audit,field_update_state='estimated',layout={'pages_estimated':plan['pages'],'images_scaled':len(applied),'table_continuations':continuations,'protected_table_sections':guarded_sections,'warnings':plan['warnings']})
     result['warnings']=list(dict.fromkeys(warnings+result['warnings']+pkg.warnings+plan['warnings']+['page_numbers_estimated']+(['table_continuation_needs_word_check'] if any(s['kind']=='table_continuation_review' for s in plan['suggestions']) else [])))
+    from .acceptance import compare
+    independent=compare(raw,output)
+    result['independent_acceptance']=independent
+    result['recognition']={'blocks':recognition['blocks'], 'basis':'normalized_input', 'source_blocks':raw_map['blocks'], 'normalization_warnings':warnings}
+    if independent['status']!='PASS':
+        result['warnings'].append('independent_acceptance_'+independent['status'].lower())
+        result['warnings'].extend('Контроль: '+i['code'] for i in independent['issues'])
+    ambiguous=[b['id'] for b in recognition['blocks'] if b.get('review_required') and str(b['id']) not in options.get('overrides',{})]
+    if ambiguous: result['warnings'].append('Неоднозначные блоки (ID): '+', '.join(map(str,ambiguous)))
     return result

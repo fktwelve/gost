@@ -11,10 +11,37 @@ def text(node):
                    for child in run.childNodes if child.nodeType == child.TEXT_NODE)
 
 
+def visible_text(node):
+    """Text with semantic run separators; unlike text(), never glues tabs/breaks."""
+    def walk(n):
+        if n.nodeType != n.ELEMENT_NODE and n.nodeType != n.DOCUMENT_NODE:
+            return ''
+        if n.namespaceURI == W:
+            if n.localName == 't':
+                return ''.join(c.data for c in n.childNodes if c.nodeType == c.TEXT_NODE)
+            if n.localName in ('tab', 'br', 'cr'):
+                return '\t' if n.localName == 'tab' else '\n'
+        return ''.join(walk(c) for c in n.childNodes)
+    return walk(node)
+
+
 def paragraph_style(node):
     props = first(node, W, "pPr")
     style = first(props, W, "pStyle") if props is not None else None
     return style.getAttributeNS(W, "val") if style is not None else ""
+
+
+# Whole-paragraph labels only; never substring replacements in body text.
+BIBLIO_HEADINGS = {"список литературы", "список используемой литературы", "список использованной литературы", "список источников", "список использованных источников", "список используемых источников", "библиографический список", "список использованных источников и литературы", "список источников и литературы"}
+
+def bibliography_heading(label):
+    label = " ".join(label.casefold().strip().split()).rstrip(".:")
+    label = re.sub(r"^\d{1,3}[.)]?\s+", "", label)
+    return label in BIBLIO_HEADINGS
+
+
+def contents_heading(label):
+    return bool(re.fullmatch(r"(?:содержание|оглавление)(?:\s*стр\.?)?", " ".join(label.strip().split()).rstrip(":."), re.I))
 
 
 CITY = re.compile(r"^\s*Москва\s*[,–-]?\s*(19\d{2}|20\d{2}|21\d{2})\s*(?:г\.?)?\s*$", re.I)
@@ -34,7 +61,7 @@ def protected_front(body):
         intro = next((i for i,n in enumerate(blocks) if i > assignment and n.localName == 'p' and text(n).strip().casefold() == 'введение'), None)
         if intro is not None:
             # A generated TOC is after the protected forms, not part of them.
-            boundary=next((i for i in range(assignment+1,intro) if blocks[i].localName=='p' and (paragraph_style(blocks[i]).endswith('FKTOCHeader') or text(blocks[i]).strip().casefold()=='содержание')),intro)
+            boundary=next((i for i in range(assignment+1,intro) if blocks[i].localName=='p' and (paragraph_style(blocks[i]).endswith('FKTOCHeader') or contents_heading(visible_text(blocks[i])))),intro)
             return set(blocks[:boundary])
     cover=find_cover(body)
     if cover:
@@ -113,19 +140,21 @@ def classify(node, roles):
     if not value:
         return "blank", None, 1
     normalized = " ".join(value.casefold().split())
-    if normalized == "содержание":
+    if contents_heading(visible_text(node)):
         return "toc", None, 1
     if re.fullmatch(r"приложение(?:\s+[а-яa-z0-9]+)?", normalized):
         return "appendix", 1, 1
-    if normalized in {"введение", "заключение", "вывод", "выводы", "список использованной литературы",
-                      "список литературы", "список используемой литературы", "библиографический список"}:
+    normalized = re.sub(r'^\d{1,3}[.)]\s+(?=(?:список|библиографический список)\b)', '', normalized)
+    if normalized in {"введение", "заключение", "вывод", "выводы"} or bibliography_heading(normalized):
         return "unnumbered_heading", 1, 1
     if re.match(r"^(?:\d+\.\s+)?(таблица|рисунок)\s+(?:[ivxlcdm]+[-–.]|[а-яa-z]\.)?\d+\b", normalized):
         return "caption", None, 0.9
     props = first(node, W, "pPr")
     direct_level = first(props, W, "outlineLvl") if props else None
     explicit = re.match(r"^\s*(\d{1,3}(?:\.\d{1,3})*)\.?\s+(?=\S)",value)
-    if explicit and (style in roles or direct_level is not None or re.fullmatch(r"Heading[1-9]",style,re.I)):
+    outline_value=direct_level.getAttributeNS(W,"val") if direct_level is not None else ""
+    heading_outline=outline_value.isdecimal() and 0 <= int(outline_value) < 9
+    if explicit and (style in roles or heading_outline or re.fullmatch(r"Heading[1-9]",style,re.I)):
         return "heading", min(9,explicit.group(1).count(".")+1),1
     if direct_level is not None:
         raw = direct_level.getAttributeNS(W, "val")
@@ -164,8 +193,7 @@ def assignment_solution_roles(blocks, start=0):
     a,b=assignments[0],solutions[0]
     result={a:("heading",1,1),b:("heading",1,1)}
     stop=next((i for i in range(b+1,len(blocks)) if label(blocks[i]) in {
-        "вывод", "выводы", "заключение", "список литературы", "список использованной литературы",
-        "список используемой литературы", "библиографический список"}),len(blocks))
+        "вывод", "выводы", "заключение"} | BIBLIO_HEADINGS),len(blocks))
     groups={}
     literal=[]
     for i in range(b+1,stop):
@@ -244,12 +272,24 @@ def analyze_package(package):
             next_block = blocks_in_document[index + 1] if index + 1 < len(blocks_in_document) else None
             if next_block is not None and (next_block.namespaceURI, next_block.localName) == (W, "tbl"):
                 role, level = "table_label", None
+            elif chapter and first(first(node,W,'pPr'),W,'pageBreakBefore') is not None and first(first(node,W,'pPr'),W,'pageBreakBefore').getAttributeNS(W,'val') not in ('0','false','off'):
+                role, level, confidence = "heading", 2, 0.85
             else:
-                role, level = "heading", 2 if chapter else 1
-                if level == 1:
-                    chapter = True
+                role, level, confidence = "candidate_heading", None, 0.45
+        initial, _, _ = classify(node, roles)
+        evidence = []
+        if node in front: evidence.append('protected_front')
+        elif cover and index <= cover[0]: evidence.append('cover_boundary')
+        elif index in structure: evidence.append('corroborated_series')
+        elif paragraph_style(node) in roles: evidence.append('style_outline')
+        elif first(first(node,W,'pPr'),W,'outlineLvl') is not None: evidence.append('direct_outline')
+        elif role == 'candidate_heading': evidence.append('ambiguous_visual_or_numbered_label')
+        elif initial == 'display_heading': evidence.append('visual_and_adjacent_table' if role=='table_label' else 'visual_plus_chapter_and_explicit_page_break')
+        elif initial == 'heading' and confidence < 1: evidence.append('numbered_centered_bold')
+        else: evidence.append('structural_or_lexical_rule:'+initial)
         blocks.append({"id": index, "kind": role, "level": level, "confidence": confidence,
-                       "preview": text(node).strip()[:140]})
+                       "evidence": evidence, "review_required": role == 'candidate_heading',
+                       "preview": visible_text(node).strip()[:140]})
     dom = package.document
     inventory = {name: len(dom.getElementsByTagNameNS(ns, tag)) for name, ns, tag in [
         ("tables", W, "tbl"), ("formulas", M, "oMath"),

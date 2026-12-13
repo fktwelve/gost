@@ -62,9 +62,9 @@ def reference_text_changes(plan, expected):
         expected[node] = original
 
 
-def format_docx(source, profile, options=None):
+def format_docx(source, profile, options=None, recognition=None, package=None):
     options = options or {}
-    package = Package(source)
+    package = package or Package(source)
     digest = options.get("source_digest")
     if digest and digest != hashlib.sha256(source).hexdigest():
         raise PackageError("Документ изменился. Повторите анализ.")
@@ -76,7 +76,10 @@ def format_docx(source, profile, options=None):
     nodes = children(body)
     paragraphs = list(package.document.getElementsByTagNameNS(W, "p"))
     expected = {node: text(node) for node in paragraphs}
-    analysis = analyze_package(package)
+    analysis = recognition if recognition is not None else analyze_package(package)
+    if (recognition is not None and recognition.get("source_digest") != hashlib.sha256(source).hexdigest()) or len(analysis["blocks"]) != len(nodes):
+        raise PackageError("Карта структуры не соответствует документу.")
+    analysis = dict(analysis, blocks=[dict(b) for b in analysis["blocks"]])
     references = map_references(package)
     bibliography = locate_entries(package)
     for index in bibliography:
@@ -136,7 +139,7 @@ def format_docx(source, profile, options=None):
         apply_bibliography(package, ids, bibliography, approvals, profile["first_line_twips"])
     require_text(paragraphs, expected)
 
-    expected.update(normalize_institution(package))
+    if options.get("legacy_title_placeholders",False):expected.update(normalize_institution(package))
     format_existing_cover(package, ids)
     cover = add_title(package, ids, options.get("title"))
     if options.get("title_year"):
@@ -151,7 +154,9 @@ def format_docx(source, profile, options=None):
         depth = options.get("toc_depth", profile["toc_depth"])
         if type(depth) is not int or depth not in {2, 3}:
             raise PackageError("Допустимая глубина содержания: 2 или 3 уровня.")
-        rebuilt_toc = add_toc(package, ids, depth)
+        header_changes = {}
+        rebuilt_toc = add_toc(package, ids, depth, header_changes=header_changes)
+        expected.update(header_changes)
     else:
         request_update(package)
     if not rebuilt_toc:

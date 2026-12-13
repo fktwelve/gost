@@ -44,38 +44,71 @@ def children(node, ns=None, name=None):
 
 
 def first(node, ns, name):
-    return next(iter(children(node, ns, name)), None) if node is not None else None
+    if node is None:
+        return None
+    for child in node.childNodes:
+        if child.nodeType == child.ELEMENT_NODE and (ns is None or child.namespaceURI == ns) and (name is None or child.localName == name):
+            return child
+    return None
 
 
-def safe_xml(data, limits=Limits()):
+def _validate_xml(data, limits, check_fields=False):
+    """Validate untrusted XML without building a disposable DOM for unrelated parts."""
     if len(data) > limits.xml:
         raise PackageError("Слишком большой XML внутри документа.")
     parser = expat.ParserCreate(namespace_separator=" ")
     depth = count = 0
-
-    def start(_name, attributes):
-        nonlocal depth, count
+    fields=[]; instruction=None; instruction_depth=0
+    def check(code):
+        if ACTIVE_FIELD.match(code):
+            raise PackageError("DOCX содержит поле Word с подключением к внешнему источнику.")
+    def start(name, attributes):
+        nonlocal depth, count, instruction, instruction_depth
         depth += 1
         count += 1 + len(attributes)
         if depth > limits.depth or count > limits.nodes:
             raise PackageError("Превышен лимит сложности XML.")
-
-    def end(_name):
-        nonlocal depth
-        depth -= 1
-
+        if not check_fields or not name.startswith(W+' '):return
+        local=name[len(W)+1:]
+        if local in {'mailMerge','altChunk'}:
+            raise PackageError("Документы с подключаемым содержимым Word не поддерживаются.")
+        if local=='fldSimple':check(attributes.get(W+' instr',''))
+        elif local=='fldChar':
+            kind=attributes.get(W+' fldCharType','')
+            if kind=='begin':fields.append([])
+            elif kind in {'separate','end'} and fields:
+                check(''.join(fields[-1]))
+                if kind=='end':fields.pop()
+                else:fields[-1].clear()
+        elif local=='instrText':instruction=[];instruction_depth=depth
+    def data_part(value):
+        if instruction is not None:instruction.append(value)
+    def end(name):
+        nonlocal depth, instruction
+        if check_fields and instruction is not None and depth==instruction_depth:
+            code=''.join(instruction)
+            if fields:fields[-1].append(code)
+            else:check(code)
+            instruction=None
+        depth-=1
     def forbidden(*_args):
         raise PackageError("DTD и внешние сущности в XML не поддерживаются.")
-
     parser.StartElementHandler = start
     parser.EndElementHandler = end
+    if check_fields:parser.CharacterDataHandler=data_part
     parser.StartDoctypeDeclHandler = forbidden
+    parser.EntityDeclHandler = forbidden
     parser.ExternalEntityRefHandler = forbidden
     try:
         parser.Parse(data, True)
-        return minidom.parseString(data)
+        for partial in fields:check(''.join(partial))
     except expat.ExpatError as exc:
         raise PackageError("Одна из XML-частей документа повреждена.") from exc
+
+
+def safe_xml(data, limits=Limits()):
+    _validate_xml(data,limits)
+    return minidom.parseString(data)
 
 
 def file_name(name):
@@ -179,10 +212,7 @@ class Package:
         for path in self.parts:
             content_type = self.content_type(path)
             if path not in self.xml and (path.lower().endswith(".xml") or content_type.endswith("+xml")):
-                dom = safe_xml(self.parts[path], limits)
-                if "wordprocessingml" in content_type:
-                    reject_active_fields(dom)
-                dom.unlink()
+                _validate_xml(self.parts[path], limits, "wordprocessingml" in content_type)
 
     def _zip(self, source):
         total = 0
@@ -314,12 +344,12 @@ class Package:
         with ZipFile(output, "w", ZIP_DEFLATED) as archive:
             archive.comment = self.comment
             for path, data in self.parts.items():
-                archive.writestr(copy(self.info[path]), self.changed.get(path, data))
+                archive.writestr(copy(self.info[path]), self.changed[path].toxml(encoding="UTF-8") if path in self.changed else data, compresslevel=1)
             for path, data in self.changed.items():
                 if path not in self.parts:
                     info = ZipInfo(path)
                     info.compress_type = ZIP_DEFLATED
-                    archive.writestr(info, data)
+                    archive.writestr(info, data.toxml(encoding="UTF-8"), compresslevel=1)
         return output.getvalue()
 
 

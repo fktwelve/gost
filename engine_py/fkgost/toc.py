@@ -1,6 +1,6 @@
 """Native Word TOC with a navigable initial cache and honest pagination."""
 import re
-from .analyze import named_roles, paragraph_style, text, protected_front
+from .analyze import named_roles, paragraph_style, text, protected_front, contents_heading
 from .fields import field_runs, has_field, text_run, field_instructions
 from .opc import W, M, REL, children, first
 from .styles import assign
@@ -27,7 +27,7 @@ def cached_entries(package, blocks, depth):
             continue
         level = roles.get(paragraph_style(node))
         label = text(node).strip()
-        if not level or level > depth or not label:
+        if not level or level > depth or not label or re.fullmatch(r'.+?[.\u2026 ]{3,}\d+\s*',label) or toc_header_label(label):
             continue
         props = first(node, W, "pPr")
         number = first(props, W, "numPr") if props is not None else None
@@ -58,7 +58,7 @@ def native_toc_block(block):
         return False
     if any(block.getElementsByTagNameNS(W, tag) for tag in ("drawing", "tbl", "object", "bookmarkStart", "bookmarkEnd", "footnoteReference", "commentRangeStart")) or block.getElementsByTagNameNS(M, "oMath"):
         return False
-    if any(text(p).strip() and not p.getElementsByTagNameNS(W, "hyperlink") and text(p).strip().lower() != "содержание" for p in block.getElementsByTagNameNS(W, "p")):
+    if any(text(p).strip() and not p.getElementsByTagNameNS(W, "hyperlink") and not contents_heading(text(p)) for p in block.getElementsByTagNameNS(W, "p")):
         return False
     return all(value(link, "anchor").startswith(("_Toc", "fk_toc_")) and not link.getAttributeNS(REL[:-1], "id")
                for link in block.getElementsByTagNameNS(W, "hyperlink"))
@@ -75,7 +75,7 @@ def compact_blank(node):
 
 def format_toc_header(header, ids, cover):
     props = assign(header, ids["FKTOCHeader"], keep_list=False, preserve_breaks=False)
-    ensure(props, "jc", {"val": "left"})
+    ensure(props, "jc", {"val": "center"})
     ensure(props, "pageBreakBefore", {"val": int(bool(cover))})
     ensure(props, "outlineLvl", {"val": 9})
     ensure(props, "keepNext", {"val": 1})
@@ -85,11 +85,56 @@ def format_toc_header(header, ids, cover):
     for child in list(children(header)):
         if child.localName == "r":
             header.removeChild(child)
-    for item in (tab_run(header), text_run(header, "Содержание"), tab_run(header), text_run(header, "стр.")):
+    from .styles import formatting
+    for item in (text_run(header, "Содержание"),):
         header.appendChild(item)
+        rp=ensure(item,'rPr');formatting(rp,'Times New Roman',28)
+        for k,v in [('b',1),('bCs',1),('i',0),('iCs',0)]:ensure(rp,k,{'val':v})
 
 
-def add_toc(package, ids, depth):
+def toc_header_label(label):
+    return contents_heading(label)
+
+def manual_toc_region(body):
+    """Early, corroborated manual list; never infer headings from a lone word.
+
+    Return header, editable entries and first following block. A spelling
+    variant is accepted only with at least two adjacent leader/page rows.
+    """
+    from .analyze import visible_text
+    blocks=children(body);cover=find_cover(body);start=cover[0]+1 if cover else 0
+    def leader(n):
+        if n.localName!='p' or any(n.getElementsByTagNameNS(W,k) for k in ('drawing','object','fldChar','fldSimple','hyperlink','sectPr','bookmarkStart','bookmarkEnd','footnoteReference','commentRangeStart')) or n.getElementsByTagNameNS(M,'oMath'):return None
+        return re.fullmatch(r'(.+?)(?:[.\u2026 ]{3,}|\t+)\d+\s*',visible_text(n).strip(),re.S)
+    def distance_one(a,b):
+        if len(a)==len(b):return sum(x!=y for x,y in zip(a,b))<=1
+        if len(a)>len(b):a,b=b,a
+        return len(b)==len(a)+1 and any(b[:i]+b[i+1:]==a for i in range(len(b)))
+    for i in range(start,min(start+30,len(blocks))):
+        n=blocks[i]
+        if n.localName!='p':continue
+        key=' '.join(visible_text(n).strip().casefold().split()).rstrip('.')
+        if not (toc_header_label(key) or key=='оглавление' or distance_one(key,'содержание')):continue
+        if not all(c.localName=='pPr' or (c.localName=='r' and all(x.localName in {'rPr','t','tab'} for x in children(c))) for c in children(n)):continue
+        if n.getElementsByTagNameNS(W,'sectPr'):continue
+        rows=[];j=i+1
+        while j<len(blocks):
+            x=blocks[j];m=leader(x)
+            if m:rows.append((x,m[1].strip()));j+=1
+            elif compact_blank(x):j+=1
+            else:break
+        if len(rows)>=2:return n,rows,j
+    return None
+
+def safe_toc_header(node):
+    return (node.localName == "p" and toc_header_label(text(node)) and
+            not has_field(node, "TOC") and
+            all(c.localName == "pPr" or (c.localName == "r" and
+                all(x.localName in {"rPr", "t", "tab"} for x in children(c)))
+                for c in children(node)) and
+            not node.getElementsByTagNameNS(W, "sectPr"))
+
+def add_toc(package, ids, depth, header_changes=None):
     doc = package.document
     body = first(doc.documentElement, W, "body")
     blocks = children(body)
@@ -97,13 +142,21 @@ def add_toc(package, ids, depth):
     front=protected_front(body)
     start = max(cover[0] + 1 if cover else 0,len(front))
     existing = [node for node in blocks[start:] if node.localName == "p"
-                and text(node).strip().lower() == "содержание"]
+                and toc_header_label(text(node))]
     old = next((node for node in blocks if native_toc_block(node)), None)
     if has_field(doc, "TOC") and old is None:
+        for header in blocks:
+            if safe_toc_header(header):
+                format_toc_header(header, ids, cover or front)
+                if header_changes is not None: header_changes[header] = "Содержание"
         normalize_toc_runs(package, ids)
         request_update(package)
         return
     if existing and old is None:
+        for header in existing:
+            if safe_toc_header(header):
+                format_toc_header(header, ids, cover or front)
+                if header_changes is not None: header_changes[header] = "Содержание"
         package.warnings.append("manual_toc_preserved")
         normalize_toc_runs(package, ids)
         request_update(package)
@@ -112,7 +165,7 @@ def add_toc(package, ids, depth):
         anchor = old
         # Preserve the existing header when safe; replace only the field cache.
         header = existing[0] if existing else None
-        if header is not None and not all(c.localName in {"pPr", "r"} for c in children(header)):
+        if header is not None and not safe_toc_header(header):
             package.warnings.append("complex_toc_preserved")
             request_update(package)
             return
@@ -123,6 +176,7 @@ def add_toc(package, ids, depth):
             return
         if header is not None:
             format_toc_header(header, ids, cover or front)
+            if header_changes is not None: header_changes[header] = "Содержание"
             for node in blocks[start:blocks.index(header)]:
                 if compact_blank(node):
                     body.removeChild(node)
