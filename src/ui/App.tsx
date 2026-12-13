@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { DocumentWorker } from '../engine/client';
 import type { Analysis, ExportInfo, FormatOptions, Reply } from '../engine/protocol';
-import { bibliographicLabels, bibliographyFields, settings, sources, titleFields, warningLabels } from './options';
+import { bibliographicLabels, bibliographyFields, settings, sources, titleFields, warningText } from './options';
 
 type Phase = 'pdf' | 'runtime' | 'analyze' | 'format' | 'paginate' | null;
 type Result = {
@@ -47,7 +47,7 @@ function PagePreview() {
 function Warnings({ warnings }: { warnings: string[] }) {
   if (!warnings.length) return null;
   return <ul className="warnings">
-    {warnings.map(code => <li key={code}>{warningLabels[code] ?? code}</li>)}
+    {warnings.map(code => <li key={code}>{warningText(code)}</li>)}
   </ul>;
 }
 
@@ -148,7 +148,7 @@ export default function App() {
     });
     const url = URL.createObjectURL(blob);
     downloadUrl.current = url;
-    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full-14.docx';
+    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full16-next.docx';
     setResult({ url, name, info: message.info, metrics: message.measurements });
     worker.current.stop();
   }
@@ -166,8 +166,8 @@ export default function App() {
 
   async function pick(input?: File) {
     if (!input) return;
-    if (!/\.(docx|pdf)$/i.test(input.name) || input.size === 0 || input.size > 20 * 1024 * 1024) {
-      setError('Выберите непустой DOCX или PDF до 20 МБ.'); return;
+    if (!/\.docx$/i.test(input.name) || input.size === 0 || input.size > 20 * 1024 * 1024) {
+      setError('Выберите непустой DOCX до 20 МБ. PDF проверяется отдельно.'); return;
     }
     reset();
     if (/\.pdf$/i.test(input.name)) {
@@ -287,7 +287,7 @@ export default function App() {
             <p>Загрузите исходный отчёт, чтобы проверить его структуру.</p>
           </div>
           <input ref={fileInput} className="assistive" id="word-file" type="file"
-            accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             onChange={event => pick(event.target.files?.[0])} aria-label="Исходный документ" tabIndex={-1} />
           {!file ? <div className={`dropzone ${dragging ? 'dragging' : ''}`}
             onDragOver={event => { event.preventDefault(); setDragging(true); }}
@@ -295,7 +295,7 @@ export default function App() {
             onDrop={event => { event.preventDefault(); setDragging(false); pick(event.dataTransfer.files[0]); }}>
             <DocumentMark />
             <strong>Добавьте отчёт</strong>
-            <span>Перетащите DOCX или PDF сюда · до 20 МБ</span>
+            <span>Перетащите DOCX сюда · до 20 МБ</span>
             <button type="button" className="button primary" onClick={() => fileInput.current?.click()}>
               Выбрать файл
             </button>
@@ -386,7 +386,7 @@ export default function App() {
           {result && <div className="output" data-wasm-bytes={result.metrics.wasmBytes}
             data-processing-ms={Math.round(result.metrics.processingMs)}>
             <div className="output-heading"><span className="result-dot" aria-hidden="true">✓</span>
-              <div><h3>Документ готов</h3><span>Целостность проверена</span></div></div>
+              <div><h3>Документ готов</h3><span>{result.info.independent_acceptance?.status === 'FAIL' ? 'Обнаружены изменения защищённых данных' : result.info.independent_acceptance?.status === 'REVIEW' ? 'Требуется проверка изменений' : 'Контроль структуры выполнен; вёрстка не подтверждена'}</span></div></div>
             <div className="template-actions">
               <a className="button primary" href={result.url} download={result.name}>Скачать DOCX</a>
             </div>
