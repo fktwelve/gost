@@ -30,6 +30,20 @@ GROUP=re.compile(r'(?<!\w)(?:студент(?:ка)?\s+группы|групп[�
 NAME_END=re.compile(r'(?P<name>[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.|[А-ЯЁ]\.\s*[А-ЯЁ]\.\s+[А-ЯЁ][а-яё-]+|[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+)\s*$',re.U)
 
 def clean(s):return ' '.join(s.split())
+
+def title_lines(p):
+    """Read Word line breaks and tabs in order before restructuring a cover."""
+    chunks=[]
+    for run in children(p,W,'r'):
+        for node in children(run,W):
+            if node.localName=='t':
+                chunks.extend(c.data for c in node.childNodes if c.nodeType==c.TEXT_NODE)
+            elif node.localName=='br':
+                chunks.append('\n')
+            elif node.localName=='tab':
+                chunks.append(' ')
+    return [clean(row) for row in ''.join(chunks).splitlines() if clean(row)]
+
 def safe(p):
     return p.localName=='p' and all(c.localName=='pPr' or (c.localName=='r' and all(q.localName in {'rPr','t','tab','br','lastRenderedPageBreak'} for q in children(c))) for c in children(p)) and not p.getElementsByTagNameNS(W,'sectPr')
 
@@ -38,7 +52,7 @@ def set_line(p,s,profile,style,align='center',before=0,bold=False):
     pp=ensure(p,'pPr');ensure(pp,'pStyle',{'val':style});ensure(pp,'jc',{'val':align});ensure(pp,'ind',{'left':0,'right':0,'firstLine':0});ensure(pp,'spacing',{'before':before,'after':0,'line':360,'lineRule':'auto','beforeAutospacing':0,'afterAutospacing':0})
     for k in ('keepNext','keepLines','pageBreakBefore','widowControl','snapToGrid'):ensure(pp,k,{'val':0})
     def fmt(rp):
-        formatting(rp,profile['font'],profile['font_half_points'])
+        formatting(rp,profile['font'],32 if style=='FKTitleUniversity' else profile['font_half_points'])
         for k,v in [('b',int(bold)),('bCs',int(bold)),('i',0),('iCs',0),('u','none'),('caps',0),('smallCaps',0),('highlight','none')]:ensure(rp,k,{'val':v})
     fmt(ensure(pp,'rPr'))
     if s:
@@ -79,12 +93,6 @@ def role_rows(pkg,lines):
         result.extend((s,0) for s in student)
     if 'reviewer' in sections:
         role,rows=sections['reviewer'];result.append(('Проверила:' if role=='проверила' else 'Проверил:',0))
-        joined=' '.join(rows)
-        position=bool(re.search(r'\b(?:доцент|профессор|ассистент|преподаватель)\b|\bдоц\.|\bпроф\.',joined,re.I))
-        degree=bool(re.search(r'\b(?:кандидат|доктор|[кд]\.\s*[а-я]+\.\s*н\.)',joined,re.I))
-        if not position or not degree:
-            missing='должность, учёную степень' if not position and not degree else 'должность' if not position else 'учёную степень'
-            result.append(('(укажи '+missing+')',0))
         for row in rows:
             m=NAME_END.search(row)
             if m and m.start()>0:
@@ -100,7 +108,12 @@ def normalize_cover(pkg,profile):
     if not cover or protected_front(body):return False
     blocks=children(body)[:cover[0]+1]
     if not all(safe(n) for n in blocks):return False
-    nonempty=[clean(text(n)) for n in blocks if clean(text(n))]
+    nonempty=[]
+    for n in blocks:
+        rows=title_lines(n)
+        joined=' '.join(rows)
+        if joined:
+            nonempty.extend(rows if ROLE.search(joined) else [joined])
     if len(nonempty)<4 or tuple(nonempty[:2])!=MINISTRY_LINES:return False
     people_start=next((i for i,s in enumerate(nonempty[:-1]) if ROLE.search(s)),None)
     if people_start is None:return False
