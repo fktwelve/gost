@@ -5,6 +5,7 @@ several independent objects share a horizontal band.
 """
 from collections import Counter
 import re
+import math
 import fitz
 
 
@@ -166,15 +167,28 @@ def inspect(page,reason):
         ink=[c for c in rest if not c[0].isspace()]
         if not ink:continue
         r=union([c[1] for c in ink]);s=''.join(c[0] for c in rest).strip()
-        bad=bool(re.search(r'[\ufffd\ue000-\uf8ff]|[!"#$%&]{2,}',s)) or any('symbol' in c[2].lower() or 'math' in c[2].lower() for c in ink) or abs(direction[1])>.25
-        units.append({'box':r,'text':s,'bold':all(c[3]&16 for c in ink),'bad':bad})
+        angle=math.degrees(math.atan2(direction[1],direction[0]))
+        rotated=abs(angle)>1
+        # Modest skew of a single normal text line is layout, not a reason to rasterize it.
+        mild=rotated and abs(angle)<=5
+        bad=bool(re.search(r'[\ufffd\ue000-\uf8ff]|[!"#$%&]{2,}',s)) or any('symbol' in c[2].lower() or 'math' in c[2].lower() for c in ink) or (rotated and not mild)
+        units.append({'box':r,'text':s,'bold':all(c[3]&16 for c in ink),'bad':bad,'rotated':rotated,'mild':mild,'angle':angle})
     # Expand graphic boundaries to include labels overlapping the actual graph.
     for _ in range(3):
         for i,r in enumerate(graphics):
             attached=[u for u in units if intersect(u['box'],r) or (u['box'].x0>=r.x0-6 and u['box'].x1<=r.x1+6 and 0<=r.y0-u['box'].y1<8)]
             if attached:graphics[i]=union([r]+[u['box'] for u in attached]);units=[u for u in units if u not in attached]
         graphics=merge_rects(graphics,2)
-    for r in graphics:blocks.append({'kind':'visual','box':list(r),'reason':'regional_graphic'})
+    for r in graphics:
+        angled=any(abs(math.degrees(math.atan2(direction[1],direction[0])))>1 and any(inside(midpoint(b),r) for c,b,*_ in chars if not c.isspace()) for chars,direction in lines)
+        blocks.append({'kind':'visual','box':list((r+(-2,-2,2,2))&page.rect),'reason':'rotated_text_region' if angled else 'regional_graphic'})
+    # Preserve isolated angled text/stamps as cropped visuals. A large diagonal
+    # bounding box must not merge unrelated horizontal lines into an image.
+    for u in list(units):
+        if not u['rotated'] or u['mild']:continue
+        r=(u['box']+(-2,-2,2,2))&page.rect
+        if any(intersect(r,v['box']) for v in units if v is not u):continue
+        blocks.append({'kind':'visual','box':list(r),'reason':'rotated_text_region','covered_text':u['text']});units.remove(u)
     bands=[]
     for u in sorted(units,key=lambda u:(u['box'].y0,u['box'].x0)):
         r=u['box']; joined=[]
@@ -196,10 +210,14 @@ def inspect(page,reason):
         # Overlapping baselines or conflicting glyph encodings are preserved in a
         # compact image; plain text elsewhere is still editable.
         if any(u['bad'] for u in ls) or any(intersect(a['box'],b['box']) and min(a['box'].x1,b['box'].x1)-max(a['box'].x0,b['box'].x0)>2 for k,a in enumerate(ls) for b in ls[k+1:]):
-            blocks.append({'kind':'visual','box':list((r+(-1,-1,1,1))&page.rect),'reason':'math_line_region','covered_text':s});continue
+            blocks.append({'kind':'visual','box':list((r+(-1,-1,1,1))&page.rect),'reason':'overlapping_rotated_text_region' if any(u['rotated'] for u in ls) else 'math_line_region','covered_text':s});continue
         bold=all(u['bold'] for u in ls);m=re.match(r'^\s*(\d{1,2}(?:\.\d{1,2})*)[.)]?\s+\S',s)
         heading=min(3,len(m[1].split('.'))) if m and bold else 0
-        blocks.append({'kind':'paragraph','box':list(r),'text':s,'bold':bold,'heading':heading,'align':'left','centered':False})
+        if any(u['rotated'] for u in ls) and len(ls)>1:
+            blocks.append({'kind':'visual','box':list((r+(-2,-2,2,2))&page.rect),'reason':'overlapping_rotated_text_region','covered_text':s});continue
+        block={'kind':'paragraph','box':list(r),'text':s,'bold':bold,'heading':heading,'align':'left','centered':False}
+        if ls[0]['mild']:block['angle_deg']=round(ls[0]['angle'],2)
+        blocks.append(block)
     blocks.sort(key=lambda b:(round(b['box'][1]/4),b['box'][0]))
     # Rejoin only obvious broken words in ordinary text. No guessed equations.
     out=[]

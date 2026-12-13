@@ -50,6 +50,8 @@ def _inspect_page_strict(page):
     def fallback(why):return {'kind':'raster','reason':why,'blocks':[{'kind':'visual','box':list(crop),'reason':why}],'source_chars':sum(source_count.values()),'removed_footer':bool(footer)}
     if page.rotation:return fallback('rotation_or_landscape')
     if not source.strip():return fallback('no_text_layer')
+    if any(l['dir'][0]<0.9998 or abs(l['dir'][1])>0.01745 for b in raw['blocks'] if b['type']==0 for l in b['lines'] if any(s['text'].strip() for s in l['spans'])):
+        return fallback('non_horizontal_text')
     tables=[];all_paths=page.get_drawings()
     text_rects=[fitz.Rect(l['bbox']) for b in raw['blocks'] if b['type']==0 for l in b['lines'] if any(s['text'].strip() for s in l['spans'])]
     def decoration(d):
@@ -110,7 +112,7 @@ def _inspect_page_strict(page):
             if any(contained(rect,t) for t,_ in tables):continue
             if any(contained(rect,r) for r,_ in regions):continue
             if any(rect.intersects(t) for t,_ in tables):return fallback('ambiguous_table_boundary')
-            if l['dir'][0]<0.97 or abs(l['dir'][1])>0.25:return fallback('non_horizontal_text')
+            if l['dir'][0]<0.9998 or abs(l['dir'][1])>0.01745:return fallback('non_horizontal_text')
             val=''.join(s['text'] for s in spans).replace('\x00','')
             if not val.strip():continue
             ismath=any('math' in s['font'].lower() or s['flags']&1 or MATH.search(s['text']) for s in spans)
@@ -275,7 +277,7 @@ def fix_pdf_structure(blocks, toc_labels, page_number):
             if extra:i+=1
             elif k<len(parts):result.append(dict(b,text=' '.join(parts[k:]),heading=0,bold=False))
         else:
-            b['text']=re.sub(r'([а-яёА-ЯЁ])-\s+([а-яё])',r'\1\2',raw)
+            b['text']=raw.replace('\u00ad','')
             result.append(b)
     # Side-by-side raster formulas occupy a single horizontal band. Combine them
     # as a single visual object, preserving reading order and original scale.
@@ -307,6 +309,9 @@ def add_visual(doc,page,block):
     p=doc.add_paragraph();p.alignment=WD_ALIGN_PARAGRAPH.CENTER;p.paragraph_format.line_spacing=1;p.paragraph_format.space_before=Pt(0);p.paragraph_format.space_after=Pt(0)
     width=min(170,240*pix.width/pix.height,box.width*25.4/72)
     shape=p.add_run().add_picture(BytesIO(raster),width=Mm(width))
+    # Record source coordinates on the actual image. The independent audit can
+    # re-render the crop and verify its embedded payload, without trusting a report.
+    shape._inline.docPr.set('descr',json.dumps({'fkgost_pdf_page':page.number+1,'bbox':list(box),'gray':bool(block.get('number'))},separators=(',',':')))
     if block.get('reason') in ('math_line_region','uncovered_glyph_region','unassigned_vector_region'):
         shape._inline.docPr.set('name','PDF source fragment')
     if block.get('number'):
@@ -360,22 +365,19 @@ def convert(source):
             blocks=fix_pdf_structure(blocks,toc_labels,i)
             firstpage_cover=i==0 and any(b['kind']=='paragraph' and ('министерство' in b['text'].casefold() or 'минобрнауки' in b['text'].casefold()) for b in blocks)
             for j,b in enumerate(blocks):
-                if b['kind']=='paragraph' and j==0 and last_table_page==i-1 and re.fullmatch(r'Расч[её]тные данные \(лист \d+\)', b['text'].strip(),re.I) and len(blocks)>1 and blocks[1]['kind']=='table':
-                    # Page-specific continuation label is superseded by Word continuation.
-                    continue
                 start_break=j==0 and i>0 and (i==1 or previous_raster or parsed['kind']=='raster')
                 if b['kind']=='paragraph':
                     p=doc.add_paragraph(style=f'Heading {b["heading"]}' if b['heading'] and not firstpage_cover else None)
                     # No invented words or hyphen repair. The original line-break ordering is retained.
                     val=re.sub(r'[ \t]+',' ',' '.join(b['text'].splitlines())).strip()
-                    val=re.sub(r'([а-яёА-ЯЁ])-\s+([а-яё])',r'\1\2',val)
+                    val=val.replace('\u00ad','')
                     p.add_run(val).bold=b['bold']
                     p.alignment={'left':WD_ALIGN_PARAGRAPH.LEFT,'right':WD_ALIGN_PARAGRAPH.RIGHT,'center':WD_ALIGN_PARAGRAPH.CENTER}[b['align']]
                     if start_break:p.paragraph_format.page_break_before=True
                 elif b['kind']=='table':
                     if start_break:doc.add_paragraph().paragraph_format.page_break_before=True
                     rows=b['rows']; skip=0
-                    if last_table is not None and last_table_page==i-1 and j<=1 and len(rows[0])==len(last_rows[0]):
+                    if last_table is not None and last_table_page==i-1 and j==0 and last_table._tbl.getnext() is doc._element.body.sectPr and not b.get('merges') and len(rows[0])==len(last_rows[0]):
                         skip=int(rows[0]==last_rows[0]); first_data=rows[skip] if len(rows)>skip else []
                         if first_data and re.fullmatch(r'\d+',first_data[0].strip()) and re.fullmatch(r'\d+',last_rows[-1][0].strip()) and int(first_data[0])==int(last_rows[-1][0])+1:
                             for vals in rows[skip:]:
@@ -402,6 +404,9 @@ def convert(source):
                         p.paragraph_format.keep_with_next=True
                         reserved.add(next_figure);next_figure+=1
                         parsed['generated_figure_captions']=parsed.get('generated_figure_captions',0)+1
+            parsed['angled_text']=[{'text':b['text'],'angle_deg':b['angle_deg'],'treatment':'editable_horizontal'} for b in blocks if b['kind']=='paragraph' and b.get('angle_deg') is not None]
+            parsed['review_required']=bool(parsed['angled_text']) or parsed['kind']=='raster' or any(b['kind']=='visual' and b.get('reason') not in ('source_image','vector_graphic','regional_graphic') and not b.get('recovered_omml') for b in blocks)
+            parsed['editable_text_verified']=False # geometric coverage is not semantic reading-order verification
             previous_raster=parsed['kind']=='raster'
             parsed['paragraphs']=sum(b['kind']=='paragraph' for b in blocks);parsed['tables']=sum(b['kind']=='table' for b in blocks)
             parsed['visuals']=sum(b['kind']=='visual' for b in blocks);parsed['visual_reasons']=[b['reason'] for b in blocks if b['kind']=='visual'];parsed['recovered_equations']=sum(bool(b.get('recovered_omml')) for b in blocks);report.append(parsed)
