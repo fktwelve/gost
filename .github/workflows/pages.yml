@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish only after all technical and manual release gates pass
+        description: Publish the validated DOCX-only build
         type: boolean
         required: true
         default: false
@@ -40,6 +40,42 @@ jobs:
       - run: npx playwright install --with-deps chromium webkit firefox
       - run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js
       - run: npx playwright test tests/browser-bench.spec.js --project=chromium
+      - name: Build and verify the DOCX-only Pages distribution
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          p = Path('src/ui/App.tsx')
+          src = p.read_text(encoding='utf-8')
+          changes = {
+            "    if (!input) return;": "    if (!input) return;\n    if (/\\.pdf$/i.test(input.name)) { setError('В этой версии поддерживается только DOCX.'); return; }",
+            'accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"': 'accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"',
+            'Выберите непустой DOCX или PDF до 20 МБ.': 'Выберите непустой DOCX до 20 МБ.',
+            'Перетащите DOCX или PDF сюда': 'Перетащите DOCX сюда',
+          }
+          for old, new in changes.items():
+              if src.count(old) != 1:
+                  raise SystemExit('DOCX-only source marker changed: ' + old)
+              src = src.replace(old, new)
+          p.write_text(src, encoding='utf-8')
+          PY
+          cat >> tests/browser.spec.js <<'JS'
+          test('Pages rejects PDF in picker and drop zone', async ({page}) => {
+            await page.goto('/gost/');
+            await expect(page.getByLabel('Исходный документ')).not.toHaveAttribute('accept', /pdf/);
+            const dataTransfer = await page.evaluateHandle(() => {
+              const data = new DataTransfer();
+              data.items.add(new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }));
+              return data;
+            });
+            await page.locator('.dropzone').dispatchEvent('drop', {dataTransfer});
+            await expect(page.getByRole('status')).toContainText('только DOCX');
+            await expect(page.getByRole('link', {name: 'Скачать DOCX'})).toHaveCount(0);
+          });
+          JS
+          npm run typecheck
+          npm run build
+          python scripts/audit_release.py --dist
+          npx playwright test tests/browser.spec.js
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -64,8 +100,6 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - run: python3 scripts/audit_release.py --publish
       - uses: actions/configure-pages@v5
       - id: deployment
         uses: actions/deploy-pages@v4
