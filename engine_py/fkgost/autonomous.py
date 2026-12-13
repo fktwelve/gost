@@ -260,6 +260,32 @@ def _protect_long_table_sections(pkg,profile):
 def _fill_cache(package, pages, profile):
     from .styles import formatting
     count=0
+    # Some native Word TOCs store the page as a numeric hyperlink, not PAGEREF.
+    # Update only a known TOC row with matching internal title/page anchors.
+    if has_field(package.document,'TOC'):
+        for row in package.document.getElementsByTagNameNS(W,'p'):
+            if not re.fullmatch(r'TOC[1-9]',paragraph_style(row),re.I):
+                continue
+            links=children(row,W,'hyperlink')
+            if len(links)!=2:
+                continue
+            label,number=links
+            anchor=value(label,'anchor')
+            if not re.fullmatch(r'_Toc[0-9A-Za-z_]+',anchor) or anchor not in pages or value(number,'anchor')!=anchor:
+                continue
+            if any(link.getAttributeNS(REL[:-1],'id') for link in links) or not text(label).strip():
+                continue
+            runs=children(number,W,'r')
+            if len(runs)!=1 or any(n.localName not in {'rPr','t'} for n in children(runs[0],W)):
+                continue
+            targets=children(runs[0],W,'t')
+            if len(targets)!=1 or not re.fullmatch(r'[1-9][0-9]*',text(number)):
+                continue
+            new=str(pages[anchor])
+            if text(number)!=new:
+                target=targets[0]
+                while target.firstChild:target.removeChild(target.firstChild)
+                target.appendChild(package.document.createTextNode(new));count+=1
     for code in package.document.getElementsByTagNameNS(W,'instrText'):
         m=re.fullmatch(r'\s*PAGEREF (fk_toc_\d+) \\h\s*',text_code(code),re.I)
         if not m or m[1] not in pages: continue
@@ -311,6 +337,19 @@ def format_docx(source,profile,options=None):
     from .cover_contract import normalize_cover,isolate_contents
     normalize_cover(pkg,profile)
     isolate_contents(pkg,profile)
+    from .bibliography import HEADINGS as bibliography_headings
+    protected=protected_front(first(pkg.document.documentElement,W,'body'))
+    for node in children(first(pkg.document.documentElement,W,'body'),W,'p'):
+        if node in protected:continue
+        label=' '.join(text(node).casefold().split())
+        if label in (bibliography_headings | {'список использованных источников', 'список источников'}) and not paragraph_style(node).startswith('TOC'):
+            props=ensure(node,'pPr')
+            ensure(ensure(props,'numPr'),'numId',{'val':0})
+        elif label=='содержание' and not paragraph_style(node).startswith('TOC') and has_field(pkg.document,'TOC'):
+            props=ensure(node,'pPr')
+            ensure(props,'jc',{'val':'center'})
+            for run_props in [ensure(props,'rPr'),*(ensure(r,'rPr') for r in children(node,W,'r'))]:
+                ensure(run_props,'b',{'val':1});ensure(run_props,'bCs',{'val':1})
     _place_cover_city(pkg,profile)
     _fit_protected_cover(pkg,profile)
     # Suppress only unmistakable draft-only headers; retain unrelated header contents.
