@@ -22,7 +22,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: fkgost-${{ github.ref }}
+  group: fkgost-${{ github.ref }}-${{ github.event_name == 'pull_request' && github.sha || 'release' }}
   cancel-in-progress: false
 jobs:
   validate:
@@ -150,6 +150,9 @@ jobs:
     name: Safari real macOS review (DOCX-only; never deploys)
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'
     runs-on: macos-26
+    concurrency:
+      group: fkgost-docx-safari-${{ github.head_ref }}
+      cancel-in-progress: true
     timeout-minutes: 12
     permissions:
       contents: read
@@ -241,6 +244,12 @@ jobs:
           IMAGE='system-images;android-35;google_apis_playstore;x86_64'
           sdkmanager --install "$IMAGE"
           printf 'no\n' | avdmanager create avd --force --name fkgost_android_qa --package "$IMAGE"
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libpulse0
+          EMULATOR_QEMU="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$EMULATOR_QEMU"
+          ldd "$EMULATOR_QEMU" > "$RUNNER_TEMP/android-qemu-libs.log"
+          if grep -F 'not found' "$RUNNER_TEMP/android-qemu-libs.log"; then exit 1; fi
           emulator -version
           emulator -accel-check
           adb start-server
