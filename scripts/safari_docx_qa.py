@@ -180,7 +180,10 @@ def main():
         subprocess.run([sys.executable, "-m", "scripts.process", str(source), str(expected),
                         "--backend", "estimate", "--blank-title"], check=True)
         subprocess.run([sys.executable, "-m", "tests.synthetic", "--semantic", str(proof), str(expected)], check=True)
-        subprocess.run([sys.executable, "-m", "engine_py.fkgost.cli", "validate", str(source), str(proof)], check=True)
+        checked = subprocess.run(
+            [sys.executable, "-m", "engine_py.fkgost.cli", "validate", str(source), str(proof)],
+            check=True, capture_output=True, text=True)
+        require(json.loads(checked.stdout).get("status") == "PASS", "Independent DOCX validator did not pass")
         evidence = {"status": "PASS", "scope": "review QA; not release approval",
                     "browser": "Safari", "browser_version": version, "platform": platform.platform(),
                     "pages_sha256": EXPECTED_PAGES, "core_sha256": EXPECTED_CORE,

@@ -93,23 +93,36 @@ try{
  const expected=path.join(out,'reference.docx');
  py('-m','scripts.process',src,expected,'--backend','estimate','--blank-title');
  py('-m','tests.synthetic','--semantic',downloaded,expected);
- py('-m','engine_py.fkgost.cli','validate',src,downloaded);
+ const independentlyVerified=JSON.parse(py('-m','engine_py.fkgost.cli','validate',src,downloaded));
+ assert.equal(independentlyVerified.status,'PASS','Independent DOCX validator did not pass');
  // Negative only: inject a real valid synthetic PDF to exercise the app's defensive boundary,
  // even though the native picker normally filters this file type.
  await page.goto(app+'#pdf-demo');
  assert.equal(await page.getByText('Попробовать PDF',{exact:true}).count(),0);
  assert.doesNotMatch(await input.getAttribute('accept')??'',/pdf/i);
+ const width=await page.evaluate(()=>({inner:innerWidth,scroll:document.documentElement.scrollWidth}));
+ assert.equal(width.inner,width.scroll,'Native Android viewport has horizontal overflow');
  const {PDFDocument}=await import('pdf-lib');
  const pdf=await PDFDocument.create(); pdf.addPage();
  await input.setInputFiles({name:'forbidden.pdf',mimeType:'application/pdf',buffer:Buffer.from(await pdf.save())});
  await page.getByRole('status').filter({hasText:'только DOCX'}).waitFor();
  assert.equal(await page.getByRole('link',{name:'Скачать DOCX'}).count(),0);
  assert.equal(await page.getByRole('button',{name:'Оформить документ'}).isEnabled(),false);
+ await page.goto(app);
+ const drop=await page.evaluateHandle(bytes=>{
+   const transfer=new DataTransfer();
+   transfer.items.add(new File([Uint8Array.from(bytes)],'drop.pdf',{type:'application/pdf'}));
+   return transfer;
+ },Array.from(await pdf.save()));
+ await page.locator('.dropzone').dispatchEvent('drop',{dataTransfer:drop});
+ await page.getByRole('status').filter({hasText:'только DOCX'}).waitFor();
+ assert.equal(await page.getByRole('link',{name:'Скачать DOCX'}).count(),0);
+ await drop.dispose();
  assert.deepEqual(unexpected,[]); assert.deepEqual(errors,[]);
  await fs.writeFile(path.join(out,'android-proof.json'),JSON.stringify({
   status:'PASS',platform:'Android emulator, not physical hardware',sdk,platformRelease,fingerprint,
   browserPackage:pkg,version,userAgent:ua,browserImplementation:protocol.Browser,
-  verification:['native DocumentsUI selection','bytes verified from Chrome file input','native Chrome artifact pulled from Android Downloads','CPython semantic parity','DOCX structural audit','PDF off hash and actual PDF guard','no page/context network exceptions or page JS errors'],
+  verification:['native DocumentsUI selection','bytes verified from Chrome file input','native Chrome artifact pulled from Android Downloads','CPython semantic parity','DOCX structural audit','PDF off hash and actual PDF guard through picker and drop zone','native Android viewport without horizontal overflow','no page/context network exceptions or page JS errors'],
   inputSha256:expectedHash,downloadSha256:hash(await fs.readFile(downloaded)),
  },null,2)+'\n');
 }finally{

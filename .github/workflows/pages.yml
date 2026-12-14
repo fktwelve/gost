@@ -200,7 +200,7 @@ jobs:
 
   android-qa:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       VITE_ENABLE_PDF_PREVIEW: '0'
@@ -231,6 +231,13 @@ jobs:
           test -c /dev/kvm
           sudo setfacl -m "u:$(id -un):rw" /dev/kvm
           test -r /dev/kvm && test -w /dev/kvm
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          ANDROID_CLI="$ANDROID_HOME/cmdline-tools/latest/bin"
+          test -x "$ANDROID_CLI/sdkmanager"
+          test -x "$ANDROID_CLI/avdmanager"
+          export PATH="$ANDROID_CLI:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          printf '%s\n' "$ANDROID_CLI" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           IMAGE='system-images;android-35;google_apis_playstore;x86_64'
           sdkmanager --install "$IMAGE"
           printf 'no\n' | avdmanager create avd --force --name fkgost_android_qa --package "$IMAGE"
