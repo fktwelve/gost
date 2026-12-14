@@ -202,6 +202,76 @@ jobs:
             ${{ runner.temp }}/safari-review/evidence.json
           if-no-files-found: warn
 
+  # Single additional standard Intel VM for the approved PR update only, independent of the ARM pool.
+  review_docx_safari_intel:
+    name: Safari macOS 15 Intel review (DOCX-only; never deploys)
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+      github.repository == 'fktwelve/gost' && github.event.repository.visibility == 'public' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.number == 4 && github.head_ref == 'review/v14-final-vector' &&
+      github.event.before == '059e8b21474a51f75a2b5cffbd007eae51501b4a'
+    runs-on: macos-15-intel
+    concurrency:
+      group: fkgost-docx-safari-intel-${{ github.head_ref }}
+      cancel-in-progress: false
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_ENABLE_PDF_DEMO: '0'
+    steps:
+      - name: Require an ephemeral GitHub-hosted Intel Mac
+        run: |
+          test "${{ runner.environment }}" = "github-hosted"
+          test "$(uname -m)" = x86_64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          sw_vers
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/safari_docx_qa.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          ref: fc24359e45edb3ad98e9a44c4881012108eaf7bb
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build exact DOCX-only snapshot
+        working-directory: candidate
+        run: |
+          python -m pip install -r requirements-pdf.txt
+          npm ci
+          npm run build
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/safari-pages.json"
+      - name: Enable Apple WebDriver on the ephemeral test VM only
+        run: |
+          /usr/bin/safaridriver --version
+          sudo /usr/bin/safaridriver --enable
+      - name: Safari real upload, physical download and PDF-off check
+        working-directory: candidate
+        run: |
+          python ../scripts/safari_docx_qa.py --manifest "$RUNNER_TEMP/safari-pages.json" --out "$RUNNER_TEMP/safari-review"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/safari-pages.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-intel-safari-docx-only-review
+          path: |
+            ${{ runner.temp }}/safari-pages.json
+            ${{ runner.temp }}/safari-review/evidence.json
+          if-no-files-found: error
+
   android-qa:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'
     runs-on: ubuntu-24.04
