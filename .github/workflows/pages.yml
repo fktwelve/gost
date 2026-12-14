@@ -243,16 +243,13 @@ jobs:
           printf '%s\n' "$ANDROID_CLI" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           IMAGE='system-images;android-35;google_apis_playstore;x86_64'
           sdkmanager --install "$IMAGE"
-          # Use one explicit SDK user home and AVD directory for both tools.
-          export ANDROID_USER_HOME="$RUNNER_TEMP/fkgost-android-user"
-          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
-          # Older Command-Line Tools consult this override for .android/avd.
-          export ANDROID_SDK_HOME="$RUNNER_TEMP/fkgost-android-legacy"
-          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_SDK_HOME/.android/avd"
-          printf 'no\n' | avdmanager create avd --force --name fkgost_android_qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/fkgost_android_qa.avd"
-          if [ ! -f "$ANDROID_AVD_HOME/fkgost_android_qa.ini" ] && [ -f "$ANDROID_SDK_HOME/.android/avd/fkgost_android_qa.ini" ]; then
-            cp "$ANDROID_SDK_HOME/.android/avd/fkgost_android_qa.ini" "$ANDROID_AVD_HOME/"
-          fi
+          # Use the standard SDK home and explicitly specify a Play-capable Pixel profile.
+          unset ANDROID_USER_HOME ANDROID_SDK_HOME
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager list device > "$RUNNER_TEMP/android-device-profiles.txt"
+          grep -E '"pixel_7_pro"' "$RUNNER_TEMP/android-device-profiles.txt"
+          printf 'no\n' | avdmanager --verbose create avd --force --name fkgost_android_qa --package "$IMAGE" --device pixel_7_pro
           test -f "$ANDROID_AVD_HOME/fkgost_android_qa.avd/config.ini"
           test -f "$ANDROID_AVD_HOME/fkgost_android_qa.ini"
           emulator -list-avds | grep -Fx fkgost_android_qa
