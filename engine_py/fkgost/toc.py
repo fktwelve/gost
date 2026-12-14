@@ -134,6 +134,32 @@ def safe_toc_header(node):
                 for c in children(node)) and
             not node.getElementsByTagNameNS(W, "sectPr"))
 
+def _footer_cover_break(package, blocks, header):
+    """Keep a supplied native TOC break only behind a verified legacy cover."""
+    from .cover_contract import _first_footer_city
+    marker = first(first(header, W, "pPr"), W, "pageBreakBefore")
+    if marker is None or value(marker) in {"0", "false", "off"}:
+        return False
+    prefix = blocks[:blocks.index(header)]
+    return (bool(prefix) and paragraph_style(prefix[0]).endswith("FKTitleUniversity")
+            and any(paragraph_style(n).endswith(("FKTitlePerson", "FKTitleWork")) for n in prefix)
+            and all(n.localName == "p" and re.fullmatch(r"(?:FK_)*FKTitle[A-Za-z]+", paragraph_style(n))
+                    and not n.getElementsByTagNameNS(W, "sectPr") for n in prefix)
+            and _first_footer_city(package))
+
+
+def _single_page_break(node, ids):
+    """A plain empty FKBlank with its own page break needs no second one."""
+    if paragraph_style(node) != ids["FKBlank"] or node.getElementsByTagNameNS(W, "sectPr"):
+        return False
+    runs = [n for n in children(node) if n.localName != "pPr"]
+    if len(runs) != 1 or (runs[0].namespaceURI, runs[0].localName) != (W, "r"):
+        return False
+    payload = [n for n in children(runs[0]) if n.localName != "rPr"]
+    return (len(payload) == 1 and (payload[0].namespaceURI, payload[0].localName) == (W, "br")
+            and value(payload[0], "type") == "page")
+
+
 def add_toc(package, ids, depth, header_changes=None):
     doc = package.document
     body = first(doc.documentElement, W, "body")
@@ -147,7 +173,7 @@ def add_toc(package, ids, depth, header_changes=None):
     if has_field(doc, "TOC") and old is None:
         for header in blocks:
             if safe_toc_header(header):
-                format_toc_header(header, ids, cover or front)
+                format_toc_header(header, ids, cover or front or _footer_cover_break(package, blocks, header))
                 if header_changes is not None: header_changes[header] = "Содержание"
         normalize_toc_runs(package, ids)
         request_update(package)
@@ -230,7 +256,8 @@ def add_toc(package, ids, depth, header_changes=None):
         if anchor is not None and (anchor.namespaceURI, anchor.localName) == (W, "p"):
             # An empty section terminator is not the next chapter. Its
             # own section transition already establishes page flow.
-            if text(anchor).strip() or first(first(anchor,W,'pPr'),W,'sectPr') is None:
+            if ((text(anchor).strip() or first(first(anchor,W,"pPr"),W,"sectPr") is None)
+                    and not (cover and old is None and _single_page_break(anchor, ids))):
                 ensure(ensure(anchor, "pPr"), "pageBreakBefore", {"val": 1})
         elif anchor is not None and anchor.localName != "sectPr":
             start_page = element(body, "p")
