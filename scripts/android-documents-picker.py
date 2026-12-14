@@ -47,5 +47,25 @@ def run(name):
         time.sleep(.4)
     raise RuntimeError("The Android DocumentsUI picker did not expose the synthetic input")
 
+def chrome_first_run():
+    """Dismiss account/notification promos on a fresh CI emulator, nothing else."""
+    allowed = {"use without an account", "continue without an account", "no thanks", "not now", "skip"}
+    for _ in range(5):
+        try:
+            tree = snapshot()
+        except (ET.ParseError, subprocess.SubprocessError):
+            return
+        buttons = [n.attrib for n in tree.iter("node") if n.get("package") == "com.android.chrome"
+                   and n.get("enabled") == "true"
+                   and n.get("text", "").strip().casefold() in allowed]
+        if len(buttons) != 1:
+            return
+        tap(buttons[0])
+        time.sleep(1)
+
+
 if __name__ == "__main__":
-    run(sys.argv[1])
+    if sys.argv[1] == "--chrome-first-run":
+        chrome_first_run()
+    else:
+        run(sys.argv[1])

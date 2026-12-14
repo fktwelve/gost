@@ -29,17 +29,33 @@ assert.equal((await fetch('http://127.0.0.1:4173/gost/')).status,200,'Expected r
 adb('shell','mkdir','-p','/sdcard/Download');
 adb('push',src,'/sdcard/Download/'+name);
 adb('shell','am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file:///sdcard/Download/'+name);
-adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d',app,'-p',pkg);
+const launch=()=>adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d',app,'-p',pkg);
+console.log(launch());
 const debugPort=adb('forward','tcp:0','localabstract:chrome_devtools_remote').trim();
 assert.match(debugPort,/^\d+$/);
 const cdp='http://127.0.0.1:'+debugPort;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 let protocol;
-for (let i=0;i<36;i++) {
- try{const response=await fetch(cdp+'/json/version',{signal:AbortSignal.timeout(1000)});if(response.ok){protocol=await response.json();break;}}catch{}
- await sleep(500);
+const tryProtocol=async ()=> {
+ try {
+  const response=await fetch(cdp+'/json/version',{signal:AbortSignal.timeout(1000)});
+  if(response.ok)return await response.json();
+ } catch {}
+};
+for (let i=0;i<10&&!protocol;i++) { protocol=await tryProtocol(); if(!protocol)await sleep(500); }
+if(!protocol){
+ // Real fresh emulator only; dismiss optional account prompts using stock UI.
+ // Do not change Chrome flags, permissions, or consent to terms.
+ try { py('scripts/android-documents-picker.py','--chrome-first-run'); } catch(e) { console.log('Optional first-run dismissals unavailable:',e.message); }
+ console.log(launch());
 }
-assert.ok(protocol,'Native Chrome DevTools socket not available. OS first-run or package configuration may be blocking the test.');
+for (let i=0;i<55&&!protocol;i++) {protocol=await tryProtocol();if(!protocol)await sleep(800);}
+if(!protocol){
+ for(const cmd of [['shell','pidof',pkg],['shell','dumpsys','activity','activities'],['forward','--list']]){
+  try{const s=adb(...cmd);console.log(String(s).split(/\r?\n/).filter(x=>cmd.length!==4||/topResumedActivity|mResumedActivity|com\.android\.chrome/.test(x)).slice(0,12).join('\n'));}catch{}
+ }
+}
+assert.ok(protocol,'Native Chrome DevTools not available after the official activity launch and optional dismissals.');
 const browser=await chromium.connectOverCDP(cdp,{noDefaults:true,isLocal:false,timeout:30_000});
 try{
  const [context]=browser.contexts();
