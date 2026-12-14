@@ -298,7 +298,7 @@ jobs:
           npm run typecheck
           npm run build
           python -m scripts.pages_artifact record "$RUNNER_TEMP/android-pages.json"
-          python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["pages_sha256"]=="8daf67e2b4522fbdb2767c91153ba295bd41d0d87ea67b2d02081b3687648bc4"; assert p["core_sha256"]=="f2e515201a61fa5bb8f48f23fd3e189046761cc5236320a22f501b08099d1cae"' "$RUNNER_TEMP/android-pages.json"
+          python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["pages_sha256"]=="5947839f1612ec671f54d593021ab735060d915890fdff0c3fab3656f4d01bae"; assert p["core_sha256"]=="930df4fe7c7f4f59c6df9b4a5206d6b19116ed85bb8ec41da569f05de3605921"' "$RUNNER_TEMP/android-pages.json"
       - name: Boot genuine Android SDK emulator (not a physical phone)
         run: |
           set -euxo pipefail
