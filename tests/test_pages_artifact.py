@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from scripts.pages_artifact import inventory, require_approval
+from scripts.pages_artifact import assert_docx_only_artifact, inventory, require_approval, require_docx_only_approval
 
 
 class ArtifactBindingTests(unittest.TestCase):
@@ -45,3 +45,56 @@ class ArtifactBindingTests(unittest.TestCase):
                          {"core_sha256": "old"}, {"pages_sha256": "ordinary"}):
             with self.subTest(override=override), self.assertRaises(ValueError):
                 require_approval(identity, evidence, ready | override)
+
+    def test_docx_only_pinned_receipt_does_not_unlock_demo_or_ignore_review(self):
+        identity = {"core_sha256": "synthetic-core", "pages_sha256": "synthetic-dist"}
+        common = ("python_full_suite", "docx_private_corpus", "docx_repeat", "docx_render",
+                  "word_native", "safari_browser", "production_build", "browser_engine",
+                  "synthetic_matrix", "visual_review", "android_chrome", "docx_only_browser")
+        # Handwritten positive receipts are test fixtures only; checked-in receipts are not ready.
+        evidence = identity | dict.fromkeys(common, "PASS") | {
+            "release_mode": "docx-only", "pdf_enabled": False, "pdf_full_acceptance": "FAIL",
+            "unique_inputs": 30, "expected_unique_inputs": 30, "synthetic_operations": 1000}
+        readiness = identity | {"release_mode": "docx-only", "ready": True, "pdf_ready": False, "blockers": []}
+        require_docx_only_approval(identity, evidence, readiness)
+        with self.assertRaises(ValueError):
+            require_approval(identity, evidence, readiness)
+        for field in common:
+            for value in ("REVIEW", "NOT RUN", "BLOCKED"):
+                with self.subTest(field=field, value=value), self.assertRaisesRegex(ValueError, field):
+                    require_docx_only_approval(identity, evidence | {field: value}, readiness)
+        for override in ({"release_mode": "pdf-demo"}, {"pdf_enabled": True}, {"pdf_enabled": None},
+                         {"unique_inputs": 29}, {"expected_unique_inputs": 29, "unique_inputs": 29},
+                         {"synthetic_operations": 999}, {"synthetic_operations": True},
+                         {"core_sha256": "old"}, {"pages_sha256": "demo"}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                require_docx_only_approval(identity, evidence | override, readiness)
+        for override in ({"release_mode": "pdf-demo"}, {"ready": False}, {"blockers": None},
+                         {"blockers": ["review"]}, {"pdf_ready": True}, {"core_sha256": "old"},
+                         {"pages_sha256": "demo"}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                require_docx_only_approval(identity, evidence, readiness | override)
+
+    def test_docx_only_artifact_rejects_demo_preview_and_unproven_entrypoint(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "assets").mkdir()
+            app = root / "assets/index-fixture.js"
+            index = root / "index.html"
+            html = '<script type="module" src="/gost/assets/index-fixture.js"></script>'
+            only = "В этой версии поддерживается только DOCX."
+            index.write_text(html, encoding="utf-8")
+            app.write_text(only, encoding="utf-8")
+            assert_docx_only_artifact(root)
+            for marker in ("Попробовать PDF", "Демо-версия импорта PDF", "Пробный импорт PDF на этом устройстве"):
+                app.write_text(only + marker, encoding="utf-8")
+                with self.subTest(marker=marker), self.assertRaises(ValueError):
+                    assert_docx_only_artifact(root)
+            app.write_text("", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                assert_docx_only_artifact(root)
+            app.write_text(only, encoding="utf-8")
+            for unexpected in ("", html + html, html.replace("/gost/", "/"), html.replace("index-fixture.js", "../x.js")):
+                index.write_text(unexpected, encoding="utf-8")
+                with self.subTest(index=unexpected), self.assertRaises(ValueError):
+                    assert_docx_only_artifact(root)

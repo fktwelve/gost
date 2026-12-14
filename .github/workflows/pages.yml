@@ -11,6 +11,14 @@ on:
         type: boolean
         required: true
         default: false
+      release_mode:
+        description: Explicit target; only the separately approved mode can be published
+        type: choice
+        required: true
+        default: pdf-demo
+        options:
+          - pdf-demo
+          - docx-only
 permissions:
   contents: read
 concurrency:
@@ -55,6 +63,10 @@ jobs:
       - name: Rebuild public DOCX-only distribution
         run: npm run build
       - run: python scripts/audit_release.py --dist
+      - name: Record the exact DOCX-only validation artifact
+        run: |
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/fkgost-pages-docx-only.json" --release-mode docx-only
+          node --input-type=module -e "import { embeddedCore } from './scripts/embedded_core.mjs'; embeddedCore()"
       - name: Check the DOCX-only control
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/default
@@ -63,6 +75,8 @@ jobs:
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/bench
         run: npx playwright test tests/browser-bench.spec.js --project=chromium
+      - name: Check that validation did not modify the DOCX-only build
+        run: python -m scripts.pages_artifact check "$RUNNER_TEMP/fkgost-pages-docx-only.json" --release-mode docx-only
       - name: Build the final two-tab Pages candidate and record every byte
         env:
           VITE_ENABLE_PDF_DEMO: '1'
@@ -89,20 +103,31 @@ jobs:
           path: |
             ${{ runner.temp }}/fkgost-test-results.json
             ${{ runner.temp }}/fkgost-pages.json
+            ${{ runner.temp }}/fkgost-pages-docx-only.json
             playwright-report/
           if-no-files-found: warn
       - name: Require complete release evidence for the built artifact
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.release_mode == 'pdf-demo' && github.ref == 'refs/heads/main'
         run: |
           python scripts/audit_release.py --publish
           python -m scripts.release_gate gates/release-evidence.json
           python -m scripts.pages_artifact publish "$RUNNER_TEMP/fkgost-pages.json"
+      - name: Restore and verify the admitted DOCX-only artifact
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.release_mode == 'docx-only' && github.ref == 'refs/heads/main'
+        env:
+          VITE_ENABLE_PDF_DEMO: '0'
+          VITE_ENABLE_PDF_PREVIEW: '0'
+        run: |
+          python scripts/audit_release.py --publish --release-mode docx-only
+          npm run build
+          node --input-type=module -e "import { embeddedCore } from './scripts/embedded_core.mjs'; embeddedCore()"
+          python -m scripts.pages_artifact publish "$RUNNER_TEMP/fkgost-pages-docx-only.json" --release-mode docx-only
       - uses: actions/upload-pages-artifact@v3
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && (inputs.release_mode == 'pdf-demo' || inputs.release_mode == 'docx-only') && github.ref == 'refs/heads/main'
         with:
           path: dist
   deploy:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && (inputs.release_mode == 'pdf-demo' || inputs.release_mode == 'docx-only') && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
     permissions:
@@ -114,7 +139,122 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/audit_release.py --publish
+      - if: inputs.release_mode == 'pdf-demo'
+        run: python3 scripts/audit_release.py --publish
+      - if: inputs.release_mode == 'docx-only'
+        run: python3 scripts/audit_release.py --publish --release-mode docx-only
       - uses: actions/configure-pages@v5
       - id: deployment
         uses: actions/deploy-pages@v4
+  review_docx_safari:
+    name: Safari real macOS review (DOCX-only; never deploys)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'
+    runs-on: macos-26
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_ENABLE_PDF_DEMO: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: fc24359e45edb3ad98e9a44c4881012108eaf7bb
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build exact DOCX-only snapshot
+        working-directory: candidate
+        run: |
+          python -m pip install -r requirements-pdf.txt
+          npm ci
+          npm run build
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/safari-pages.json"
+      - name: Enable Apple WebDriver on the ephemeral test VM only
+        run: |
+          /usr/bin/safaridriver --version
+          sudo /usr/bin/safaridriver --enable
+      - name: Safari real upload, physical download and PDF-off check
+        working-directory: candidate
+        run: |
+          python ../scripts/safari_docx_qa.py --manifest "$RUNNER_TEMP/safari-pages.json" --out "$RUNNER_TEMP/safari-review"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/safari-pages.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-safari-docx-only-review
+          path: |
+            ${{ runner.temp }}/safari-pages.json
+            ${{ runner.temp }}/safari-review/evidence.json
+          if-no-files-found: warn
+
+  android-qa:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_ENABLE_PDF_DEMO: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Freeze exact DOCX-only candidate
+        run: |
+          set -euxo pipefail
+          python -m pip install -r requirements-pdf.txt
+          npm ci
+          npm run typecheck
+          npm run build
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/android-pages.json"
+          python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["pages_sha256"]=="8daf67e2b4522fbdb2767c91153ba295bd41d0d87ea67b2d02081b3687648bc4"; assert p["core_sha256"]=="f2e515201a61fa5bb8f48f23fd3e189046761cc5236320a22f501b08099d1cae"' "$RUNNER_TEMP/android-pages.json"
+      - name: Boot genuine Android SDK emulator (not a physical phone)
+        run: |
+          set -euxo pipefail
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          IMAGE='system-images;android-35;google_apis_playstore;x86_64'
+          sdkmanager --install "$IMAGE"
+          printf 'no\n' | avdmanager create avd --force --name fkgost_android_qa --package "$IMAGE"
+          emulator -avd fkgost_android_qa -port 5554 -no-window -no-audio -no-snapshot -wipe-data -gpu swiftshader_indirect >"$RUNNER_TEMP/android-emulator.log" 2>&1 &
+          timeout 90 adb -s emulator-5554 wait-for-device
+          for i in $(seq 1 90); do
+            [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" != 1 ] || break
+            sleep 2
+          done
+          test "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = 1
+          adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+          adb -s emulator-5554 shell wm dismiss-keyguard
+          adb -s emulator-5554 shell pm path com.android.chrome | grep '^package:'
+          echo 'ANDROID_SERIAL=emulator-5554' >> "$GITHUB_ENV"
+      - name: Android Chrome, real picker and real native download, PDF off
+        run: |
+          set -euxo pipefail
+          node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort >"$RUNNER_TEMP/android-local-vite.log" 2>&1 &
+          p=$!
+          trap 'kill "$p" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:4173/gost/ > /dev/null; then break; fi
+            sleep 1
+          done
+          node scripts/android-docx-qa.mjs "$RUNNER_TEMP/android-protocol"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/android-pages.json"
+          cat "$RUNNER_TEMP/android-protocol/android-proof.json"

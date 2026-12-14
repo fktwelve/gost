@@ -2,9 +2,11 @@
 import argparse
 import hashlib
 import json
+import re
+from html.parser import HTMLParser
 from pathlib import Path
 
-from .audit_release import ROOT, audit_dist
+from .audit_release import RELEASE_FILES, ROOT, audit_dist
 from .release_gate import core_hash, evaluate
 
 
@@ -53,13 +55,68 @@ def require_approval(actual: dict, evidence: dict, readiness: dict) -> None:
         raise ValueError("Release blocked: " + ", ".join(blockers))
 
 
+def assert_docx_only_artifact(folder: Path) -> None:
+    """Supplement the default browser checks; reject a wrongly enabled Vite bundle."""
+    class Scripts(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.scripts = []
+
+        def handle_starttag(self, tag, attrs):
+            if tag == "script":
+                self.scripts.append(dict(attrs).get("src"))
+
+    parser = Scripts()
+    parser.feed((folder / "index.html").read_text(encoding="utf-8"))
+    if len(parser.scripts) != 1 or not re.fullmatch(r"/gost/assets/index-[\w-]+\.js", parser.scripts[0] or ""):
+        raise ValueError("Expected the pinned Pages app entrypoint")
+    bundle = (folder / parser.scripts[0].removeprefix("/gost/")).read_text(encoding="utf-8")
+    if "В этой версии поддерживается только DOCX." not in bundle or any(
+        marker in bundle for marker in (
+            "Попробовать PDF", "Демо-версия импорта PDF", "Пробный импорт PDF на этом устройстве",
+        )
+    ):
+        raise ValueError("PDF demo or preview is enabled or the DOCX-only build cannot be identified")
+
+
+def require_docx_only_approval(actual: dict, evidence: dict, readiness: dict) -> None:
+    """Separate consent and evidence for a PDF-disabled artifact, not a demo bypass."""
+    result = evaluate(evidence, actual["core_sha256"])
+    blockers = list(result["blockers"])
+    if evidence.get("release_mode") != "docx-only" or readiness.get("release_mode") != "docx-only":
+        blockers.append("release_mode")
+    if evidence.get("pdf_enabled") is not False or readiness.get("pdf_ready") is not False:
+        blockers.append("docx_only_approval")
+    if readiness.get("ready") is not True or readiness.get("blockers") != []:
+        blockers.append("readiness")
+    if evidence.get("expected_unique_inputs") != 30 or type(evidence.get("unique_inputs")) is not int:
+        blockers.append("locked_corpus")
+    operations = evidence.get("synthetic_operations")
+    if type(operations) is not int or operations < 1000:
+        blockers.append("locked_synthetic_operations")
+    for check in ("docx_only_browser", "visual_review", "android_chrome"):
+        if evidence.get(check) != "PASS":
+            blockers.append(check)
+    for key in ("core_sha256", "pages_sha256"):
+        if evidence.get(key) != actual[key] or readiness.get(key) != actual[key]:
+            blockers.append(key)
+    if blockers:
+        raise ValueError("Release blocked (DOCX-only): " + ", ".join(blockers))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("record", "check", "publish"))
     parser.add_argument("manifest", type=Path)
+    parser.add_argument("--release-mode", choices=RELEASE_FILES, default="pdf-demo")
     args = parser.parse_args()
     audit_dist()
     actual = inventory(ROOT / "dist") | {"core_sha256": core_hash()}
+    if args.release_mode == "docx-only":
+        try:
+            assert_docx_only_artifact(ROOT / "dist")
+        except ValueError as exc:
+            raise SystemExit(str(exc)) from exc
     if args.action == "record":
         args.manifest.write_text(json.dumps(actual, indent=2) + "\n", encoding="utf-8")
     elif actual != json.loads(args.manifest.read_text(encoding="utf-8")):
@@ -69,7 +126,11 @@ def main():
         def load(name):
             return json.loads((ROOT / "gates" / name).read_text(encoding="utf-8"))
         try:
-            require_approval(actual, load("release-evidence.json"), load("release-readiness.json"))
+            evidence, readiness = map(load, RELEASE_FILES[args.release_mode])
+            if args.release_mode == "docx-only":
+                require_docx_only_approval(actual, evidence, readiness)
+            else:
+                require_approval(actual, evidence, readiness)
         except ValueError as exc:
             raise SystemExit(str(exc)) from exc
 

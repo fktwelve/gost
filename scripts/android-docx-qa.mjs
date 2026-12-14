@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import { chromium } from 'playwright';
+
+const out=path.resolve(process.argv[2]??'android-qa');
+await fs.mkdir(out,{recursive:true});
+const pkg='com.android.chrome';
+const adb=(...a)=>execFileSync('adb',a,{encoding:'utf8',timeout:20_000});
+const py=(...a)=>execFileSync('python3',a,{encoding:'utf8',timeout:120_000});
+const name='fkgost-android-qa.docx';
+const src=path.join(out,name);
+py('-c','from pathlib import Path; import sys; from tests.test_references import report; Path(sys.argv[1]).write_bytes(report())', src);
+const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+const app='http://10.0.2.2:4173/gost/';
+const listing=adb('shell','pm','path',pkg);
+assert.match(listing,/^package:.*\.apk/m,'Official Android emulator must actually have Chrome installed');
+const version=adb('shell','dumpsys','package',pkg).match(/versionName=([^\s]+)/)?.[1];
+assert.ok(version,'Chrome package version missing');
+const serial=adb('get-serialno').trim();
+assert.match(serial,/^emulator-\d+$/,'Run only on a disposable Android emulator');
+const platformRelease=adb('shell','getprop','ro.build.version.release').trim();
+const sdk=adb('shell','getprop','ro.build.version.sdk').trim();
+const fingerprint=adb('shell','getprop','ro.build.fingerprint').trim();
+assert.equal(sdk,'35','Expected Android SDK 35');
+assert.equal((await fetch('http://127.0.0.1:4173/gost/')).status,200,'Expected running local candidate');
+adb('shell','mkdir','-p','/sdcard/Download');
+adb('push',src,'/sdcard/Download/'+name);
+adb('shell','am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file:///sdcard/Download/'+name);
+adb('shell','am','start','-W','-a','android.intent.action.VIEW','-d',app,'-p',pkg);
+const debugPort=adb('forward','tcp:0','localabstract:chrome_devtools_remote').trim();
+assert.match(debugPort,/^\d+$/);
+const cdp='http://127.0.0.1:'+debugPort;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let protocol;
+for (let i=0;i<36;i++) {
+ try{const response=await fetch(cdp+'/json/version',{signal:AbortSignal.timeout(1000)});if(response.ok){protocol=await response.json();break;}}catch{}
+ await sleep(500);
+}
+assert.ok(protocol,'Native Chrome DevTools socket not available. OS first-run or package configuration may be blocking the test.');
+const browser=await chromium.connectOverCDP(cdp,{noDefaults:true,isLocal:false,timeout:30_000});
+try{
+ const [context]=browser.contexts();
+ assert.ok(context,'Expected genuine Chrome app context');
+ const page=context.pages().find(p=>p.url().startsWith(app))??context.pages().at(-1);
+ assert.ok(page,'No native Chrome tab. First-run UI may be blocking the test.');
+ const ua=await page.evaluate(()=>navigator.userAgent);
+ assert.match(ua,/Android/); assert.match(ua,/Chrome\//);
+ assert.equal(ua.includes('; wv)'),false,'Android WebView is not Chrome');
+ const unexpected=[],errors=[];
+ context.on('request',req=>{
+  if(!req.url().startsWith(app)||req.method()!=='GET'||req.postData()||req.url().includes(name))unexpected.push(req.url());
+ });
+ page.on('pageerror',err=>errors.push(err.message));
+ await page.goto(app,{waitUntil:'domcontentloaded'});
+ // Native system picker on Android; no File() injection or Playwright uploads in this positive path.
+ const choose=page.getByRole('button',{name:'Выбрать файл'});
+ await choose.click({noWaitAfter:true});
+ const picker=spawn('python3',['scripts/android-documents-picker.py',name],{stdio:'inherit'});
+ await new Promise((resolve,reject)=>{
+  picker.on('error',reject); picker.on('exit',(c)=>c===0?resolve():reject(new Error('Android file picker failed')));
+ });
+ const input=page.getByLabel('Исходный документ');
+ const expectedHash=hash(await fs.readFile(src));
+ const nativeFixture=await input.evaluate(async el=>{
+  const [file]=el.files;
+  const buf=await file.arrayBuffer();
+  return {name:file.name,bytes:Array.from(new Uint8Array(buf))};
+ });
+ assert.equal(nativeFixture.name,name);assert.equal(hash(Buffer.from(nativeFixture.bytes)),expectedHash);
+ const action=page.getByRole('button',{name:'Оформить документ'});
+ await action.click({timeout:90_000});
+ const link=page.getByRole('link',{name:'Скачать DOCX'});
+ await link.waitFor({timeout:90_000});
+ const claimed=await link.getAttribute('download');
+ assert.match(claimed??'',/^fkgost-android-qa[\w.-]*\.docx$/i);
+ assert.notEqual(claimed,name);
+ const devicePath='/sdcard/Download/'+claimed;
+ assert.equal(adb('shell','ls','/sdcard/Download').split(/\r?\n/).includes(claimed),false,'Stale device output');
+ await link.click();
+ let previous='';
+ const start=Date.now();
+ for(;;){
+  const current=adb('shell','ls','-l','/sdcard/Download').split(/\r?\n/).find(x=>x.endsWith(' '+claimed))??'';
+  if(current&&current===previous)break;
+  if(Date.now()-start>60_000)throw Error('No completed native Chrome download in Android shared Downloads');
+  previous=current;await sleep(1200);
+ }
+ const downloaded=path.join(out,'android-output.docx');
+ adb('pull',devicePath,downloaded);
+ const expected=path.join(out,'reference.docx');
+ py('-m','scripts.process',src,expected,'--backend','estimate','--blank-title');
+ py('-m','tests.synthetic','--semantic',downloaded,expected);
+ py('-m','engine_py.fkgost.cli','validate',src,downloaded);
+ // Negative only: inject a real valid synthetic PDF to exercise the app's defensive boundary,
+ // even though the native picker normally filters this file type.
+ await page.goto(app+'#pdf-demo');
+ assert.equal(await page.getByText('Попробовать PDF',{exact:true}).count(),0);
+ assert.doesNotMatch(await input.getAttribute('accept')??'',/pdf/i);
+ const {PDFDocument}=await import('pdf-lib');
+ const pdf=await PDFDocument.create(); pdf.addPage();
+ await input.setInputFiles({name:'forbidden.pdf',mimeType:'application/pdf',buffer:Buffer.from(await pdf.save())});
+ await page.getByRole('status').filter({hasText:'только DOCX'}).waitFor();
+ assert.equal(await page.getByRole('link',{name:'Скачать DOCX'}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Оформить документ'}).isEnabled(),false);
+ assert.deepEqual(unexpected,[]); assert.deepEqual(errors,[]);
+ await fs.writeFile(path.join(out,'android-proof.json'),JSON.stringify({
+  status:'PASS',platform:'Android emulator, not physical hardware',sdk,platformRelease,fingerprint,
+  browserPackage:pkg,version,userAgent:ua,browserImplementation:protocol.Browser,
+  verification:['native DocumentsUI selection','bytes verified from Chrome file input','native Chrome artifact pulled from Android Downloads','CPython semantic parity','DOCX structural audit','PDF off hash and actual PDF guard','no page/context network exceptions or page JS errors'],
+  inputSha256:expectedHash,downloadSha256:hash(await fs.readFile(downloaded)),
+ },null,2)+'\n');
+}finally{
+ // Browser is an ephemeral hosted runner; no user Chrome/profile is connected.
+ await browser.close().catch(()=>{});
+}

@@ -1,0 +1,23 @@
+{
+  "release_mode": "docx-only",
+  "ready": false,
+  "blockers": [
+    "android_chrome",
+    "browser_engine",
+    "docx_only_browser",
+    "docx_private_corpus",
+    "docx_render",
+    "docx_repeat",
+    "incomplete_corpus",
+    "production_build",
+    "python_full_suite",
+    "safari_browser",
+    "synthetic_matrix",
+    "synthetic_operations",
+    "visual_review",
+    "word_native"
+  ],
+  "core_sha256": null,
+  "pages_sha256": null,
+  "pdf_ready": false
+}
