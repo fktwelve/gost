@@ -243,7 +243,19 @@ jobs:
           printf '%s\n' "$ANDROID_CLI" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           IMAGE='system-images;android-35;google_apis_playstore;x86_64'
           sdkmanager --install "$IMAGE"
-          printf 'no\n' | avdmanager create avd --force --name fkgost_android_qa --package "$IMAGE"
+          # Use one explicit SDK user home and AVD directory for both tools.
+          export ANDROID_USER_HOME="$RUNNER_TEMP/fkgost-android-user"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          # Older Command-Line Tools consult this override for .android/avd.
+          export ANDROID_SDK_HOME="$RUNNER_TEMP/fkgost-android-legacy"
+          mkdir -p "$ANDROID_AVD_HOME" "$ANDROID_SDK_HOME/.android/avd"
+          printf 'no\n' | avdmanager create avd --force --name fkgost_android_qa --package "$IMAGE" --path "$ANDROID_AVD_HOME/fkgost_android_qa.avd"
+          if [ ! -f "$ANDROID_AVD_HOME/fkgost_android_qa.ini" ] && [ -f "$ANDROID_SDK_HOME/.android/avd/fkgost_android_qa.ini" ]; then
+            cp "$ANDROID_SDK_HOME/.android/avd/fkgost_android_qa.ini" "$ANDROID_AVD_HOME/"
+          fi
+          test -f "$ANDROID_AVD_HOME/fkgost_android_qa.avd/config.ini"
+          test -f "$ANDROID_AVD_HOME/fkgost_android_qa.ini"
+          emulator -list-avds | grep -Fx fkgost_android_qa
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libpulse0
           EMULATOR_QEMU="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
