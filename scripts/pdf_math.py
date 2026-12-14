@@ -64,7 +64,13 @@ def linear(s):
             out.append(el(tag,el('e',base),el(part,*items)));i=j;continue
         if c.isalpha() and c not in SUB and c not in SUP:
             j=i+1
-            while j<len(s) and s[j].isalpha() and s[j] not in SUB and s[j] not in SUP:j+=1
+            def alphabet(ch):
+                return ('latin' if re.fullmatch(r'[A-Za-z]',ch) else
+                        'greek' if re.fullmatch(r'[Α-Ωα-ω]',ch) else 'other')
+            # Keep mixed scripts as adjacent symbol runs. In πD² and ρv²
+            # the explicit exponent applies to D/v, not to the Greek factor.
+            while (j<len(s) and s[j].isalpha() and s[j] not in SUB and s[j] not in SUP
+                   and {alphabet(c),alphabet(s[j])}!={'latin','greek'}):j+=1
             out.append(run(s[i:j]));i=j;continue
         out.append(run(c));i+=1
     return out

@@ -160,26 +160,6 @@ def _inspect_page_strict(page):
     blocks.sort(key=lambda b:(b['box'][1],b['box'][0]))
     reconstructed=''.join(b['text'] if b['kind']=='paragraph' else ''.join(''.join(r) for r in b['rows']) if b['kind']=='table' else b.get('covered_text','') for b in blocks)
     if source_count!=chars(reconstructed):return fallback('text_coverage_mismatch')
-    # Isolated short equations may have their labels on the following line or inline.
-    # Text coverage was checked before this step. Do not infer missing equation numbers.
-    eq_label=re.compile(r'^(?:№\s*(\d+)|\[(\d+)\]|\((?:форм\.\s*)?(\d+)\)|(\d+)[.)])$')
-    inline=re.compile(r'^(.*?=.+?)\s+\((\d+)\)$')
-    i=0
-    while i<len(blocks):
-        b=blocks[i];t=b.get('text','').strip()
-        if b['kind']!='paragraph' or '\n' in t or '=' not in t or len(t)>100 or re.search(r'[А-Яа-яЁё]{4,}',t):i+=1;continue
-        m=inline.fullmatch(t);number=None;formula=t;consume=False
-        if m:formula,number=m.groups()
-        elif i+1<len(blocks) and blocks[i+1]['kind']=='paragraph':
-            nxt=blocks[i+1];m=eq_label.fullmatch(nxt['text'].strip());gap=nxt['box'][1]-b['box'][3]
-            if m and -3<=gap<=50:number=next(g for g in m.groups() if g);consume=True
-        if number:
-            try:from .pdf_math import reconstruct
-            except ImportError:from pdf_math import reconstruct
-            if reconstruct([(*b['box'],formula)],[]) is not None:
-                b.update(kind='visual',reason='numbered_equation',number=number,math_lines=[(*b['box'],formula)],equation_box=b['box'])
-                if consume:blocks.pop(i+1)
-        i+=1
     # Merge the second line of a caption when the next object is the table it names.
     i=0
     while i+2<len(blocks):
@@ -215,14 +195,89 @@ def _inspect_page_strict(page):
         else:blocks.append(b)
     return {'kind':'mixed' if any(b['kind']=='visual' for b in blocks) else 'editable','blocks':blocks,'source_chars':sum(source_count.values()),'removed_footer':bool(footer)}
 
+def _promote_linear_equations(blocks):
+    """Promote a fully encoded, numbered expression after either extraction path.
+
+    Do not merge arbitrary paragraphs with a nearby number or emulate an
+    unrecognized expression.  Both the equation text and its label must
+    already be editable, unless the strict geometry detected the equation.
+    """
+    try:from .pdf_math import reconstruct
+    except ImportError:from pdf_math import reconstruct
+    label=re.compile(r'^(?:№\s*(\d+)|\[(\d+)\]|\((?:форм\.\s*)?(\d+)\)|(\d+)[.)])$',re.I)
+    inline=re.compile(r'^(.*?=.+?)\s+\((\d+)\)$')
+    lhs=re.compile(r'^[A-Za-zΑ-Ωα-ω][A-Za-zΑ-Ωα-ω0-9₀₁₂₃₄₅₆₇₈₉_]{0,9}\s*=')
+    i=0
+    while i<len(blocks):
+        b=blocks[i];t=b.get('text','').strip()
+        if (b['kind']!='paragraph' or b.get('heading') or b.get('angle_deg') is not None
+            or '\n' in t or len(t)>100 or not lhs.match(t) or re.search(r'[А-Яа-яЁё]{4,}',t)):
+            i+=1;continue
+        number=None;formula=t;attached=None
+        m=inline.fullmatch(t)
+        if m:formula,number=m.groups()
+        elif i+1<len(blocks):
+            nxt=blocks[i+1];m=label.fullmatch(nxt.get('text','').strip())
+            # The next block must be an isolated label no more than one text
+            # line below the expression. Bare list-like markers need clear
+            # mathematical positioning or symbols to rule out a new list.
+            gap=nxt['box'][1]-b['box'][3]
+            if (nxt['kind']=='paragraph' and not nxt.get('heading')
+                and nxt.get('angle_deg') is None and m and -3<=gap<=min(24,max(12,b['box'][3]-b['box'][1]))
+                and (m.group(4) is None or re.search(r'[−+*/·πΑ-Ωα-ω₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹]',t))):
+                number=next(g for g in m.groups() if g);attached=nxt
+        line=[(*b['box'],formula)]
+        if number and reconstruct(line,[]) is not None:
+            b.update(kind='visual',reason='numbered_equation',number=number,math_lines=line,
+                     equation_box=b['box'],covered_text=t)
+            # If output uses a visual fallback, retain the exact source label
+            # as part of the crop rather than dropping it.
+            if attached is not None:
+                b['box']=list(fitz.Rect(b['box'])|fitz.Rect(attached['box']))
+                b['equation_box']=b['box']
+                b['covered_text']+=' '+attached['text']
+                blocks.pop(i+1)
+        i+=1
+    return blocks
+
+
 def inspect_page(page):
     parsed=_inspect_page_strict(page)
     if parsed['kind']=='raster' and parsed['reason'] not in ('no_text_layer','rotation_or_landscape'):
         try:from .pdf_regions import inspect
         except ImportError:from pdf_regions import inspect
         recovery=inspect(page,parsed['reason'])
-        if recovery is not None:return recovery
+        if recovery is not None:parsed=recovery
+    if parsed['kind']!='raster':
+        parsed['blocks']=_promote_linear_equations(parsed['blocks'])
+        if any(b['kind']=='visual' for b in parsed['blocks']):parsed['kind']='mixed'
     return parsed
+
+
+def _inspect_for_conversion(page):
+    # A rotated display can be metadata on otherwise upright content. Inspect
+    # only when the unrotated coordinate space contains clearly dominant
+    # horizontal native text. Never deskew unknown scans or mixed layouts.
+    rotation=page.rotation
+    if not rotation:return inspect_page(page)
+    raw=page.get_text('dict',flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)
+    sizes=[(sum(len(sp['text'].strip()) for sp in l['spans']),
+            l['dir'][0]>.9998 and abs(l['dir'][1])<=.01745)
+           for b in raw['blocks'] if b['type']==0 for l in b['lines']]
+    dominant=sum(n for n,ok in sizes if ok)
+    if dominant<45 or dominant<.85*sum(n for n,_ in sizes) or sum(n>=5 and ok for n,ok in sizes)<4:
+        return inspect_page(page)
+    page.set_rotation(0)
+    try:
+        result=inspect_page(page)
+    except Exception:
+        page.set_rotation(rotation)
+        raise
+    if result['kind']=='raster':
+        page.set_rotation(rotation)
+        return inspect_page(page)
+    result['normalized_page_rotation']=rotation
+    return result
 
 
 def normalize_import_front(blocks, page_number):
@@ -350,7 +405,7 @@ def convert(source):
     with fitz.open(stream=source,filetype='pdf') as pdf:
         if pdf.needs_pass:raise ValueError('PDF защищён паролем')
         if not 0<len(pdf)<=MAX_PAGES:raise ValueError('PDF: не более 60 страниц')
-        pages=[inspect_page(page) for page in pdf]
+        pages=[_inspect_for_conversion(page) for page in pdf]
         # Reserve all explicit figure numbers, even captions on a later page.
         cap_re=re.compile(r'^\s*(?:рисунок|рис\.?)\s*№?\s*(\d+)\b',re.I)
         reserved={int(m[1]) for data in pages for b in data['blocks'] if b['kind']=='paragraph' and (m:=cap_re.match(b['text']))}
@@ -405,7 +460,7 @@ def convert(source):
                         reserved.add(next_figure);next_figure+=1
                         parsed['generated_figure_captions']=parsed.get('generated_figure_captions',0)+1
             parsed['angled_text']=[{'text':b['text'],'angle_deg':b['angle_deg'],'treatment':'editable_horizontal'} for b in blocks if b['kind']=='paragraph' and b.get('angle_deg') is not None]
-            parsed['review_required']=bool(parsed['angled_text']) or parsed['kind']=='raster' or any(b['kind']=='visual' and b.get('reason') not in ('source_image','vector_graphic','regional_graphic') and not b.get('recovered_omml') for b in blocks)
+            parsed['review_required']=bool(parsed.get('normalized_page_rotation')) or bool(parsed['angled_text']) or parsed['kind']=='raster' or any(b['kind']=='visual' and b.get('reason') not in ('source_image','vector_graphic','regional_graphic') and not b.get('recovered_omml') for b in blocks)
             parsed['editable_text_verified']=False # geometric coverage is not semantic reading-order verification
             previous_raster=parsed['kind']=='raster'
             parsed['paragraphs']=sum(b['kind']=='paragraph' for b in blocks);parsed['tables']=sum(b['kind']=='table' for b in blocks)

@@ -29,10 +29,8 @@ def source_page_footer(page, value, box):
     """
     value=value.strip();box=rect(box);h=page.rect.height;w=page.rect.width
     if not re.fullmatch(r'\d{1,4}[а-яa-z]?|[ivxlcdm]{1,6}|[А-ЯA-Z]-\d{1,4}',value,re.I):return False
-    if box.y0>h*.93:return True
-    if value!=str(page.number+1) or box.y0<h*.90 or abs(midpoint(box).x-w/2)>w*.10:return False
+    if box.y0<h*.90:return False
     doc=page.parent
-    if doc is None:return False
     # The number must be a standalone line in a margin, not part of a row.
     def isolated(pg, candidate):
         for b in pg.get_text('dict',flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)['blocks']:
@@ -44,6 +42,9 @@ def source_page_footer(page, value, box):
                     if abs(midpoint(r).y-midpoint(candidate).y)<5 and not inside(midpoint(r),candidate,1):return False
         return True
     if not isolated(page,box):return False
+    if box.y0>h*.93:return True
+    if (doc is None or value!=str(page.number+1)
+        or abs(midpoint(box).x-w/2)>w*.10):return False
     for n in (page.number-1,page.number+1):
         if not 0<=n<len(doc):continue
         other=doc[n]
@@ -204,7 +205,37 @@ def inspect(page,reason):
         if candidates:
             i,b,ls=candidates[0];bands[i]=(b|r,ls);ls[0]['bad']=True
         elif r.width>2 or r.height>2:blocks.append({'kind':'visual','box':list(r+(-1,-1,1,1)),'reason':'unassigned_vector_region'})
-    for r,ls in sorted(bands,key=lambda x:(x[0].y0,x[0].x0)):
+    # Require two or more consecutive aligned pairs separated by a broad
+    # gutter before choosing column-major order. Never treat a single
+    # fragmented caption, numbered formula, or boxed table as prose columns.
+    def column_pair(ls):
+        if len(ls)!=2:return None
+        ordered=sorted(ls,key=lambda u:u['box'].x0)
+        a,b=ordered
+        if any(u['bad'] or u['rotated'] or len(u['text'])<8 or not re.search(r'[A-Za-zА-Яа-яЁё]',u['text']) or re.search(r'[=∑∫Δ√²³]',u['text']) for u in ordered):return None
+        if b['box'].x0-a['box'].x1<max(55,page.rect.width*.14):return None
+        return ordered
+    ordered_bands=sorted(bands,key=lambda x:(x[0].y0,x[0].x0))
+    replacements=[]; i=0
+    while i<len(ordered_bands):
+        r,ls=ordered_bands[i]; first_pair=column_pair(ls)
+        if first_pair is None:
+            replacements.append((r,ls,None));i+=1;continue
+        j=i+1
+        while j<len(ordered_bands):
+            b,units_j=ordered_bands[j]; pair=column_pair(units_j)
+            if pair is None or b.y0-ordered_bands[j-1][0].y1>35 or any(abs(u['box'].x0-v['box'].x0)>14 for u,v in zip(first_pair,pair)):break
+            j+=1
+        zone=union([b for b,_ in ordered_bands[i:j]])
+        if j-i>=2 and not any(intersect(zone,rect(b['box'])) for b in blocks):
+            for col in range(2):
+                for k,(_,u) in enumerate(ordered_bands[i:j]):
+                    piece=column_pair(u)[col]
+                    replacements.append((piece['box'],[piece],(round(zone.y0/4),zone.x0,col,k)))
+            i=j
+        else:
+            replacements.append((r,ls,None));i+=1
+    for r,ls,reading_order in replacements:
         ls.sort(key=lambda u:u['box'].x0)
         s=' '.join(u['text'] for u in ls)
         # Overlapping baselines or conflicting glyph encodings are preserved in a
@@ -217,13 +248,14 @@ def inspect(page,reason):
             blocks.append({'kind':'visual','box':list((r+(-2,-2,2,2))&page.rect),'reason':'overlapping_rotated_text_region','covered_text':s});continue
         block={'kind':'paragraph','box':list(r),'text':s,'bold':bold,'heading':heading,'align':'left','centered':False}
         if ls[0]['mild']:block['angle_deg']=round(ls[0]['angle'],2)
+        if reading_order is not None:block['_column_order']=reading_order
         blocks.append(block)
-    blocks.sort(key=lambda b:(round(b['box'][1]/4),b['box'][0]))
+    blocks.sort(key=lambda b:b.get('_column_order',(round(b['box'][1]/4),b['box'][0],0,0)))
     # Rejoin only obvious broken words in ordinary text. No guessed equations.
     out=[]
     for b in blocks:
         p=out[-1] if out else None
-        if p and p['kind']==b['kind']=='paragraph' and not p['heading'] and not b['heading'] and re.search(r'[а-яё]-$',p['text']) and re.match(r'^[а-яё]',b['text']) and b['box'][1]-p['box'][3]<20:
+        if p and p['kind']==b['kind']=='paragraph' and (not (p.get('_column_order') or b.get('_column_order')) or (p.get('_column_order',(None,))[:-1]==b.get('_column_order',(None,))[:-1])) and not p['heading'] and not b['heading'] and re.search(r'[а-яё]-$',p['text']) and re.match(r'^[а-яё]',b['text']) and b['box'][1]-p['box'][3]<20:
             p['text']=p['text'][:-1]+b['text'];p['box']=list(rect(p['box'])|rect(b['box']))
         else:out.append(b)
     # Coverage is audited against every non-space glyph centre. Any uncovered
@@ -231,5 +263,5 @@ def inspect(page,reason):
     uncovered=[(c,b) for c,b,*_ in allchars if not any(inside(midpoint(b),rect(o['box']),1) for o in out)]
     if uncovered:
         for c,b in uncovered:out.append({'kind':'visual','box':list(b+(-1,-1,1,1)),'reason':'uncovered_glyph_region'})
-        out.sort(key=lambda b:(b['box'][1],b['box'][0]))
+        out.sort(key=lambda b:b.get('_column_order',(round(b['box'][1]/4),b['box'][0],0,0)))
     return {'kind':'mixed' if any(b['kind']=='visual' for b in out) else 'editable','reason':'regional_recovery:'+reason,'blocks':out,'source_chars':len(allchars),'removed_footer':bool(removed),'uncovered_glyphs':len(uncovered),'regional_recovery':True}
