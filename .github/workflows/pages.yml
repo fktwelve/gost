@@ -241,13 +241,25 @@ jobs:
           IMAGE='system-images;android-35;google_apis_playstore;x86_64'
           sdkmanager --install "$IMAGE"
           printf 'no\n' | avdmanager create avd --force --name fkgost_android_qa --package "$IMAGE"
-          emulator -avd fkgost_android_qa -port 5554 -no-window -no-audio -no-snapshot -wipe-data -gpu swiftshader_indirect >"$RUNNER_TEMP/android-emulator.log" 2>&1 &
-          timeout 90 adb -s emulator-5554 wait-for-device
+          emulator -version
+          emulator -accel-check
+          adb start-server
+          ANDROID_LOG="$RUNNER_TEMP/android-emulator.log"
+          emulator -avd fkgost_android_qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu swiftshader >"$ANDROID_LOG" 2>&1 &
+          if ! timeout 240 adb -s emulator-5554 wait-for-device; then
+            adb devices -l
+            tail -n 100 "$ANDROID_LOG"
+            exit 1
+          fi
           for i in $(seq 1 90); do
             [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" != 1 ] || break
             sleep 2
           done
-          test "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" = 1
+          if [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" != 1 ]; then
+            adb devices -l
+            tail -n 100 "$ANDROID_LOG"
+            exit 1
+          fi
           adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
           adb -s emulator-5554 shell wm dismiss-keyguard
           adb -s emulator-5554 shell pm path com.android.chrome | grep '^package:'
