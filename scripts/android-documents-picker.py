@@ -12,8 +12,11 @@ def adb(*args):
     return subprocess.check_output(["adb", *args], text=True, timeout=15)
 
 def snapshot():
-    adb("shell", "uiautomator", "dump", "/data/local/tmp/fkgost-ui.xml")
-    return ET.fromstring(adb("shell", "cat", "/data/local/tmp/fkgost-ui.xml"))
+    # UIAutomator can return exit code 0 on "null root node" during cold boot.
+    # Never reuse a previous dump: a stale button could now be a different control.
+    target = f"/data/local/tmp/fkgost-ui-{time.monotonic_ns()}.xml"
+    adb("shell", "uiautomator", "dump", target)
+    return ET.fromstring(adb("shell", "cat", target))
 
 def tap(node):
     x, y, a, b = map(int, re.findall(r"\d+", node["bounds"]))
@@ -50,17 +53,32 @@ def run(name):
 def chrome_first_run():
     """Dismiss account/notification promos on a fresh CI emulator, nothing else."""
     allowed = {"use without an account", "continue without an account", "no thanks", "not now", "skip"}
-    for _ in range(5):
+    deadline = time.monotonic() + 70
+    tapped = set()
+    seen = None
+    while time.monotonic() < deadline:
         try:
             tree = snapshot()
         except (ET.ParseError, subprocess.SubprocessError):
+            time.sleep(1)
+            continue
+        nodes = [n.attrib for n in tree.iter("node") if n.get("package") == "com.android.chrome"]
+        # Print only Chrome resource ids on this clean emulator (never arbitrary page text).
+        current = sorted({n.get("resource-id", "").split("/")[-1] for n in nodes
+                          if n.get("resource-id")})[:30]
+        if current != seen:
+            print("Chrome startup controls:", current, file=sys.stderr, flush=True)
+            seen = current
+        if any(n.get("resource-id", "").endswith("/url_bar") for n in nodes):
             return
-        buttons = [n.attrib for n in tree.iter("node") if n.get("package") == "com.android.chrome"
-                   and n.get("enabled") == "true"
+        buttons = [n for n in nodes if n.get("enabled") == "true"
                    and n.get("text", "").strip().casefold() in allowed]
-        if len(buttons) != 1:
-            return
-        tap(buttons[0])
+        if len(buttons) == 1:
+            label = buttons[0]["text"].strip().casefold()
+            if label not in tapped:
+                print("Optional Chrome prompt:", label, file=sys.stderr, flush=True)
+                tap(buttons[0])
+                tapped.add(label)
         time.sleep(1)
 
 

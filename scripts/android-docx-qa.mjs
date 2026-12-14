@@ -46,7 +46,7 @@ for (let i=0;i<10&&!protocol;i++) { protocol=await tryProtocol(); if(!protocol)a
 if(!protocol){
  // Real fresh emulator only; dismiss optional account prompts using stock UI.
  // Do not change Chrome flags, permissions, or consent to terms.
- try { py('scripts/android-documents-picker.py','--chrome-first-run'); } catch(e) { console.log('Optional first-run dismissals unavailable:',e.message); }
+ try { execFileSync('python3',['scripts/android-documents-picker.py','--chrome-first-run'],{stdio:'inherit',timeout:120_000}); } catch(e) { console.log('Optional first-run dismissals unavailable:',e.message); }
  console.log(launch());
 }
 for (let i=0;i<55&&!protocol;i++) {protocol=await tryProtocol();if(!protocol)await sleep(800);}
@@ -73,18 +73,29 @@ try{
  await page.goto(app,{waitUntil:'domcontentloaded'});
  // Native system picker on Android; no File() injection or Playwright uploads in this positive path.
  const choose=page.getByRole('button',{name:'Выбрать файл'});
+ const input=page.getByLabel('Исходный документ');
+ // pick() resets the file input synchronously for same-name retries. Observe the
+ // original trusted change, retaining the chosen File before React clears it.
+ const observed=await input.evaluateHandle(el=>{
+  const record={file:null,trusted:false};
+  el.addEventListener('change',ev=>{
+   record.trusted=ev.isTrusted && ev.target===el;
+   record.file=el.files?.[0]??null;
+  },{once:true,capture:true,passive:true});
+  return record;
+ });
  await choose.click({noWaitAfter:true});
  const picker=spawn('python3',['scripts/android-documents-picker.py',name],{stdio:'inherit'});
  await new Promise((resolve,reject)=>{
   picker.on('error',reject); picker.on('exit',(c)=>c===0?resolve():reject(new Error('Android file picker failed')));
  });
- const input=page.getByLabel('Исходный документ');
+ await page.waitForFunction(rec=>rec.file!==null,observed,{timeout:20_000});
  const expectedHash=hash(await fs.readFile(src));
- const nativeFixture=await input.evaluate(async el=>{
-  const [file]=el.files;
-  const buf=await file.arrayBuffer();
-  return {name:file.name,bytes:Array.from(new Uint8Array(buf))};
- });
+ const nativeFixture=await observed.evaluate(async ({file,trusted})=>({
+  name:file.name,trusted,bytes:Array.from(new Uint8Array(await file.arrayBuffer()))
+ }));
+ await observed.dispose();
+ assert.equal(nativeFixture.trusted,true,'Expected a trusted native selection event');
  assert.equal(nativeFixture.name,name);assert.equal(hash(Buffer.from(nativeFixture.bytes)),expectedHash);
  const action=page.getByRole('button',{name:'Оформить документ'});
  await action.click({timeout:90_000});
