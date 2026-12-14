@@ -1,0 +1,758 @@
+"""Independent, read-only comparison of input and output OPC packages.
+
+This module accepts no formatter-generated expected text or table plan. It
+reports ambiguous semantic changes separately from exact object loss. It does
+not certify rendered layout, including page numbers and repeated headers.
+"""
+from collections import Counter
+from decimal import Decimal, InvalidOperation
+import hashlib
+import re
+from .opc import Package, W, M, A, C, REL, children, first
+from .analyze import visible_text, paragraph_style
+from .integrity import fingerprint, chart_styling
+from .fields import has_field, field_instructions
+from .word import value
+
+NUM = re.compile(r'^[+-]?\d+(?:[,.]\d+)?(?:[eE][+-]?\d+)?$')
+PREFIX = re.compile(r'^\s*(?:\d+(?:\.\d+)*[.)]?|\[\d+\])\s+')
+CAP = re.compile(r'^\s*(?:табл(?:ица)?\.?|рис(?:унок)?\.?)\s*№?\s*(?:[а-яa-z]\.)?\d+\s*[.\-–—:]?\s*', re.I)
+CONT = re.compile(r'^\s*продолжение таблицы\s+', re.I)
+TABLE_ID = r'((?:[А-ЯЁA-Z]\.)?\d+(?:[.-]\d+)*)'
+CONT_ID = re.compile(r'^\s*продолжение таблицы\s+(?:№\s*)?'+TABLE_ID+r'\.?\s*$',re.I)
+TABLE_CAP_ID = re.compile(r'^\s*табл(?:ица)?\.?\s*(?:№\s*)?'+TABLE_ID+r'(?![\w\d])',re.I)
+MANUAL = re.compile(r'^(.+?)(?:[.\u2026 ]{3,}|\t+)\d+\s*$', re.S)
+FORMULA_LABEL = re.compile(r'^(?:(?:форм\.|формула|№)\s*)?(?:\((\d+)\)|\[(\d+)\]|(\d+)[.)]?)$',re.I)
+HEADING_LABEL = re.compile(r'^(\d{1,3}(?:\.\d{1,3})*)(?:[.)])?\s+(\S.*)$')
+
+def norm(s):
+    return ' '.join(s.casefold().split())
+
+def heading_key(s):
+    # Audit-approved exact label equivalence, separate from formatter logic.
+    v = norm(s).rstrip('.:')
+    if re.fullmatch(r'(?:\d{1,3}[.)]?\s+)?(?:список (?:литературы|(?:использованной|используемой) литературы|(?:использованных |используемых )?источников(?: и литературы)?)|библиографический список)',v):
+        return 'список литературы'
+    return norm(s)
+
+
+def cell_value(s):
+    s = ' '.join(s.split())
+    if NUM.fullmatch(s):
+        sign = s[0] if s[0] in '+-' else ''
+        integer = re.match(r'\d+', s.lstrip('+-'))[0]
+        # A padded identifier must not be accepted as the shorter number.
+        # Numeric comparison otherwise permits a decimal separator or trailing
+        # fractional zero to change, but not a literal sign.
+        if len(integer) > 1 and integer.startswith('0'):
+            return ('text', s)
+        try: return ('number', sign, Decimal(s.replace(',', '.')))
+        except InvalidOperation: pass
+    return ('text', s)
+
+def body(pkg): return first(pkg.document.documentElement, W, 'body')
+
+def rows(table):
+    return [tuple((tuple(cell_value(visible_text(p)) for p in children(c,W,'p') if visible_text(p).strip()),
+                   tuple((k,value(first(first(c,W,'tcPr'),W,k))) for k in ('gridSpan','vMerge','hMerge') if first(first(c,W,'tcPr'),W,k) is not None))
+                  for c in children(r,W,'tc')) for r in children(table,W,'tr')]
+
+def tables(pkg,verified_markers=None):
+    """Merge only explicit adjacent continuations with identical marked headers.
+    Retain nested tables separately; no global deduplication of rows."""
+    groups=[]; last=None; caption=''; caption_index=None
+    for i,n in enumerate(children(body(pkg))):
+        if n.localName=='p':
+            label=visible_text(n).strip()
+            fields_present=bool(n.getElementsByTagNameNS(W,'fldChar') or n.getElementsByTagNameNS(W,'fldSimple'))
+            instructions=field_instructions(n) if fields_present else []
+            known_caption_fields=(paragraph_style(n).endswith('FKTableCaption') and bool(instructions)
+                and (CONT_ID.fullmatch(label) or TABLE_CAP_ID.match(label))
+                and all(re.fullmatch(r'(?:SEQ\s+FKTable(?:App\d+)?(?:\s+\\\*\s+ARABIC)?|REF\s+fk_FKTable(?:App\d+)?_\d+(?:\s+\\[hn])?)',s.strip(),re.I)
+                        for s in instructions))
+            if any(n.getElementsByTagNameNS(W,k) for k in ('sectPr','drawing','object')) or n.getElementsByTagNameNS(M,'oMath') or (fields_present and not known_caption_fields):
+                last=None;caption='';caption_index=None
+            elif label:
+                caption=label;caption_index=i
+                if not CONT_ID.fullmatch(caption):last=None
+            continue
+        if n.localName!='tbl':
+            last=None; continue
+        rr=rows(n); head=[]
+        for r, signature in zip(children(n,W,'tr'),rr):
+            h=first(first(r,W,'trPr'),W,'tblHeader')
+            if h is None or value(h) in ('0','false','off'): break
+            head.append(signature)
+        continuation=CONT_ID.fullmatch(caption)
+        if last is not None and continuation and continuation[1].casefold()==last[2] and head and head==last[1] and rr[:len(head)]==head:
+            last[0].extend(rr[len(head):])
+            if verified_markers is not None and caption_index is not None:verified_markers.add(caption_index)
+        else:
+            match=TABLE_CAP_ID.match(caption)
+            last=[list(rr),head,match[1].casefold() if match else None]; groups.append(last)
+        caption='';caption_index=None
+        for t in n.getElementsByTagNameNS(W,'tbl'):
+            groups.append([rows(t),[],None])
+    return [g[0] for g in groups]
+
+def paragraphs(pkg,verified_markers=None):
+    result=[]
+    blocks=children(body(pkg))
+    if verified_markers is None:
+        verified_markers=set()
+        tables(pkg,verified_markers)
+    excluded=set(); manual_bibliography_rows={}
+    # Independently identify a contiguous manual TOC only if ALL rows have
+    # unique, ordered matching labels later in the source. Full numbered
+    # labels disambiguate identical section names. Do not ignore a lone line.
+    header_ids=set(contents_inventory(pkg)[0])
+    for i,n in enumerate(blocks):
+        if n.localName!='p' or i not in header_ids:continue
+        entries=[]
+        for j,m in enumerate(blocks[i+1:],i+1):
+            if m.localName!='p':break
+            if not visible_text(m).strip() and not m.getElementsByTagNameNS(W,'drawing') and not m.getElementsByTagNameNS(M,'oMath'):continue
+            hit=MANUAL.fullmatch(visible_text(m).strip())
+            if not hit:break
+            entries.append((j,hit[1]))
+        if len(entries)<2:continue
+        for j,label in entries:
+            if heading_key(label)=='список литературы':
+                row=visible_text(blocks[j]).strip(); page=re.search(r'(\d+)\s*$',row)
+                if page:manual_bibliography_rows[j]='список литературы .... '+page[1]
+        later=[(j,visible_text(m)) for j,m in enumerate(blocks[entries[-1][0]+1:],entries[-1][0]+1) if m.localName=='p']
+        matched=[]
+        for j,label in entries:
+            cand=[k for k,t in later if heading_key(t)==heading_key(label)]
+            if len(cand)!=1:
+                # Never exempt a conflicting numbered source row from the
+                # text audit merely because its unnumbered title matches.
+                left=HEADING_LABEL.fullmatch(label.strip())
+                cand=[]
+                for k,t in later:
+                    right=HEADING_LABEL.fullmatch(t.strip())
+                    if left and (not right or left[1]!=right[1]) and heading_key(label)!='список литературы':continue
+                    if heading_key(PREFIX.sub('',t))==heading_key(PREFIX.sub('',label)):cand.append(k)
+            if len(cand)!=1:break
+            matched.append(cand[0])
+        if len(matched)==len(entries) and sorted(set(matched))==matched:excluded.update(j for j,_ in entries)
+    bibliography_index=None
+    for i,n in enumerate(blocks):
+        if n.localName!='p':
+            bibliography_index=None
+            continue
+        s=visible_text(n).strip(); style=paragraph_style(n)
+        if not s or i in excluded or i in header_ids: continue
+        if norm(s) in ('содержание','содержание стр.','содержаниестр.'):continue
+        if has_field(n,'TOC') or (has_field(n,'PAGEREF') and any(value(h,'anchor').startswith(('fk_toc_','_Toc')) for h in n.getElementsByTagNameNS(W,'hyperlink'))):
+            continue
+        if i in verified_markers: continue
+        if i in manual_bibliography_rows:
+            result.append((i,manual_bibliography_rows[i]));continue
+        if n.getElementsByTagNameNS(M,'oMath') and FORMULA_LABEL.fullmatch(s): continue
+        if CAP.match(s): s=CAP.sub('',s,count=1)
+        # Only a sequential literal reference number is layout metadata.
+        # Preserve unexpected numbers and leave bibliography at the first other heading.
+        if heading_key(s)=='список литературы':
+            bibliography_index=0
+        elif bibliography_index is not None:
+            if re.match(r'^приложение(?:\s|$)',norm(s)) or re.search(r'Heading[1-9]$|FKUnnumbered$|FKAppendix$',style):
+                bibliography_index=None
+            else:
+                m=re.match(r'^\s*(?:(\d{1,3})[.)]|\[(\d{1,3})\])\s+',s)
+                if m and int(m[1] or m[2])==bibliography_index+1:
+                    bibliography_index+=1
+                    s=s[m.end():]
+                elif style.endswith('FKBibliography') and value(first(first(first(n,W,'pPr'),W,'numPr'),W,'numId')) not in ('','0'):
+                    bibliography_index+=1
+                # Unnumbered continuation paragraphs retain their complete
+                # text and do not consume a bibliography entry number.
+        # numPr is generated list numbering, not proof that the literal
+        # leading digits are a redundant prefix. In an ordinary numbered
+        # list, a value such as "4217 измерений" is still source data.
+        # Sequential bibliography labels were handled above. A real heading
+        # may have a short chapter prefix; do not strip large plain numbers.
+        pp=first(n,W,'pPr')
+        heading=(value(first(pp,W,'outlineLvl')) in set(map(str,range(9))) or bool(re.search(r'Heading[1-9]$|FKUnnumbered$|FKAppendix$',style)))
+        if heading and not MANUAL.fullmatch(s):
+            s=re.sub(r'^\s*(?:\d{1,2}(?:\.\d{1,3})*[.)]?|\[\d{1,3}\])\s+', '', s, count=1)
+        s=heading_key(s)
+        if s: result.append((i,s))
+    return result
+
+def contents_inventory(pkg):
+    """Independent checks of the physical TOC region and its actual link targets."""
+    nodes=children(body(pkg));headers=[];manual=[];field_rows=[];bad_links=[]
+    bookmark_nodes={}
+    for marker in pkg.document.getElementsByTagNameNS(W,'bookmarkStart'):
+        bookmark_nodes.setdefault(value(marker,'name'),[]).append(marker.parentNode)
+    for i,n in enumerate(nodes):
+        if n.localName!='p':continue
+        s=norm(visible_text(n));is_header=bool(re.fullmatch(r'(?:содержание|оглавление)(?:\s*стр\.?)?',s.rstrip('.:')))
+        # Contextual misspelling: only near the beginning and followed by leader rows.
+        if not is_header and i<100 and len(s)==len('содержание') and sum(a!=b for a,b in zip(s,'содержание'))<=1:
+            nearby=[visible_text(x).strip() for x in nodes[i+1:i+7] if x.localName=='p'];is_header=sum(bool(MANUAL.fullmatch(t)) for t in nearby)>=2
+        if is_header:headers.append(i)
+        if has_field(n,'TOC'):field_rows.append(i)
+        if has_field(n,'PAGEREF') or re.fullmatch(r'(?:FK_)*TOC[1-9]',paragraph_style(n),re.I):
+            # The link and the page field must identify the same destination.
+            # A syntactically valid bookmark alone does not prove correctness.
+            fields=set()
+            for code in field_instructions(n):
+                hit=re.match(r'^\s*PAGEREF\s+(?:"([^"\s]+)"|([^\s]+))',code,re.I)
+                if hit:fields.add(hit[1] or hit[2])
+            links=[h for h in n.getElementsByTagNameNS(W,'hyperlink')
+                   if value(h,'anchor').startswith(('fk_toc_','_Toc'))]
+            names={value(h,'anchor') for h in links}
+            invalid=bool(links and fields and names!=fields)
+            # A row has one destination, even when Word stores the label and
+            # page number in separate hyperlinks.
+            invalid |= len(names)>1
+            for link in links:
+                name=value(link,'anchor'); targets=bookmark_nodes.get(name,[])
+                if len(targets)!=1:
+                    invalid=True;continue
+                target=targets[0]; label=visible_text(link).strip(); actual=visible_text(target).strip()
+                if target.localName!='p' or MANUAL.fullmatch(actual):invalid=True;continue
+                if name.startswith('fk_toc_') and label and not label.isdecimal():
+                    # Our generated link contains just the heading label. A
+                    # live Word counter may add a prefix not stored in w:t.
+                    # Never equate contradictory *literal* prefixes.
+                    left,right=HEADING_LABEL.fullmatch(label),HEADING_LABEL.fullmatch(actual)
+                    if heading_key(label)==heading_key(actual):continue
+                    if left and not right and heading_key(left[2])==heading_key(actual):continue
+                    invalid=True
+            if invalid:bad_links.append(i)
+    for i in headers:
+        count=0
+        for n in nodes[i+1:]:
+            if n.localName!='p' or n.getElementsByTagNameNS(W,'drawing'):break
+            if not norm(visible_text(n)):continue
+            if MANUAL.fullmatch(visible_text(n).strip()) and not has_field(n,'PAGEREF'):count+=1
+            else:break
+        if count>=2:manual.append(i)
+    return headers,manual,field_rows,bad_links
+
+def drawing_ids(pkg):
+    result=[]
+    for d in pkg.document.getElementsByTagNameNS(W,'drawing'):
+        ids=[]
+        for n in d.getElementsByTagName('*'):
+            for a in n.attributes.values():
+                if a.namespaceURI==REL[:-1] and a.localName in ('embed','link','id'):
+                    r=pkg.rels.get(pkg.main,{}).get(a.value)
+                    ids.append((r[0],r[1],r[2],hashlib.sha256(pkg.parts[r[1]]).hexdigest() if not r[2] and r[1] in pkg.parts and '/media/' in r[1] else '') if r else ('unresolved',a.value))
+        result.append(tuple(ids))
+    return result
+
+def external_hyperlinks(pkg):
+    """Independent inventory of live external links in the main document.
+
+    Compare destinations, not relationship IDs (which may be regenerated).
+    Keep the displayed text and occurrence count, not just unique URLs.
+    No URL or source text is emitted in audit diagnostics.
+    """
+    result=Counter()
+    rels=pkg.rels.get(pkg.main,{})
+    for link in pkg.document.getElementsByTagNameNS(W,'hyperlink'):
+        ident=link.getAttributeNS(REL[:-1],'id')
+        if not ident:continue
+        rel=rels.get(ident)
+        if rel and rel[2]:
+            result[(rel[0],rel[1],visible_text(link))]+=1
+    return result
+
+def note_inventory(pkg):
+    """Track note anchors, protected note XML, and their live relationships."""
+    refs = tuple((n.localName, value(n, 'id')) for n in pkg.document.getElementsByTagNameNS(W, '*')
+                 if n.localName in {'footnoteReference', 'endnoteReference'})
+    content = []
+    for relation, part, external in sorted(pkg.rels.get(pkg.main, {}).values()):
+        if relation not in {REL+'footnotes', REL+'endnotes'}:
+            continue
+        if external or part not in pkg.parts:
+            content.append((relation, part, external, None))
+            continue
+        root = pkg.dom(part).documentElement
+        live = []
+        for node in [root, *root.getElementsByTagName('*')]:
+            for attr in node.attributes.values():
+                if attr.namespaceURI == REL[:-1]:
+                    link = pkg.rels.get(part, {}).get(attr.value)
+                    live.append((attr.localName, link))
+        content.append((relation, part, external, (fingerprint(root), tuple(live))))
+    return refs, content
+
+def scientific_indices(pkg):
+    """Direct Word super/subscripts, allowing consecutive runs to be split."""
+    inventory = Counter()
+    for para in pkg.document.getElementsByTagNameNS(W, 'p'):
+        containers = [para, *children(para, W, 'hyperlink')]
+        for parent in containers:
+            kind, segment = None, ''
+            for node in [*children(parent, W), None]:
+                if node is not None and node.localName == 'proofErr':
+                    continue  # non-rendered spellcheck marker between runs
+                align = (value(first(first(node, W, 'rPr'), W, 'vertAlign'))
+                         if node is not None and node.localName == 'r' else None)
+                if align != kind:
+                    if kind in {'superscript', 'subscript'} and segment.strip():
+                        inventory[(kind, segment.strip())] += 1
+                    kind, segment = align, ''
+                if align in {'superscript', 'subscript'}:
+                    segment += visible_text(node)
+    return inventory
+
+def _index_positions(pkg):
+    """Match unchanged paragraph occurrences, not run boundaries or page layout.
+
+    The same text can occur multiple times, even in adjacent cells. Include
+    unmarked copies in document order so a script cannot jump to a duplicate.
+    Keep table and non-table paragraphs separate. Ignore whitespace and Word
+    proofing/run boundaries, but never normalize ² into an ordinary 2.
+    """
+    groups = {}
+    marks = {'superscript': '^', 'subscript': '_'}
+    for para in pkg.document.getElementsByTagNameNS(W, 'p'):
+        cell = para.parentNode
+        while cell is not None and (cell.namespaceURI, cell.localName) != (W, 'tc'):
+            cell = cell.parentNode
+        text, layout = [], []
+        for leaf in para.getElementsByTagNameNS(W, 't'):
+            # Descendant text includes hyperlinks in reading order, but a text
+            # box can have its own paragraphs. Count those only in their scope.
+            owner = leaf.parentNode
+            while owner is not para and (owner.namespaceURI, owner.localName) != (W, 'p'):
+                owner = owner.parentNode
+            if owner is not para:
+                continue
+            fragment = ''.join(visible_text(leaf).split())
+            align = value(first(first(leaf.parentNode, W, 'rPr'), W, 'vertAlign'))
+            text.append(fragment)
+            layout.append(marks.get(align, '.') * len(fragment))
+        key = cell is not None, ''.join(text)
+        if key[1]:
+            groups.setdefault(key, []).append(''.join(layout))
+    return groups
+
+
+def _index_moved(a, b):
+    old, new = _index_positions(a), _index_positions(b)
+    # Do not speculate about rewritten captions or generated contents. Global
+    # loss, edits and changes of kind are still checked by scientific_indices.
+    return any(len(old[k]) == len(new[k]) and old[k] != new[k] for k in old.keys() & new.keys())
+
+
+def equation_labels(pkg):
+    """Audit displayed labels independently of punctuation and OMML runs."""
+    labels=[]
+    for math in pkg.document.getElementsByTagNameNS(M,'oMath'):
+        para=math.parentNode
+        while para is not None and (para.namespaceURI,para.localName)!=(W,'p'):
+            para=para.parentNode
+        m=FORMULA_LABEL.fullmatch(visible_text(para).strip()) if para is not None else None
+        labels.append(next((s for s in m.groups() if s is not None),None) if m else None)
+    return labels
+
+def heading_number_controls(a, b, pa, pb):
+    """Reconcile unique, adjoined headings only when the actual label matches.
+
+    Unknown external Word numbering is not considered proof of equivalence.
+    """
+    aa,bb=children(body(a)),children(body(b))
+    sources={}
+    targets={}
+    numbers={}
+    # A separately verified 1), 2), … series under a single assignment and
+    # solution heading uses local IDs. Expanding one into N.1 retains that ID.
+    headings=[norm(visible_text(n)) if n.localName=='p' else '' for n in aa]
+    assignments=[i for i,t in enumerate(headings) if re.fullmatch(r'задание(?:(?:[.:])(?:\s+.*)?)?',t)]
+    solutions=[i for i,t in enumerate(headings) if t.rstrip(':.')=='решение']
+    local_steps=set()
+    if len(assignments)==len(solutions)==1 and assignments[0]<solutions[0]:
+        begin=solutions[0]+1
+        end=next((i for i in range(begin,len(aa)) if headings[i].rstrip(':.') in {'вывод','выводы','заключение'} or heading_key(headings[i])=='список литературы'),len(aa))
+        literal=[(i,m[1]) for i in range(begin,end) if (m:=re.match(r'^(\d{1,2})\)\s+\S',headings[i]))]
+        if len(literal)>=2 and [n for _,n in literal]==list(map(str,range(1,len(literal)+1))) and all(y>x+1 and any(headings[j] or aa[j].localName=='tbl' or aa[j].getElementsByTagNameNS(M,'oMath')
+            or aa[j].getElementsByTagNameNS(W,'drawing') for j in range(x+1,y)) for (x,_),(y,_) in zip(literal,literal[1:])):
+            local_steps={i for i,_ in literal}
+    for kind,path,external in b.rels.get(b.main,{}).values():
+        if kind!=REL+'numbering' or external or path not in b.parts:continue
+        root=b.dom(path).documentElement
+        defs={}
+        for definition in children(root,W,'abstractNum'):
+            if value(first(definition,W,'name'))!='fkgost Headings':continue
+            levels=children(definition,W,'lvl')
+            valid={
+                int(value(lvl,'ilvl'))
+                for lvl in levels
+                if value(lvl,'ilvl').isdecimal()
+                and value(first(lvl,W,'start'))=='1'
+                and value(first(lvl,W,'numFmt'))=='decimal'
+                and first(lvl,W,'lvlRestart') is None
+                and value(first(lvl,W,'lvlText'))=='.'.join('%'+str(i) for i in range(1,int(value(lvl,'ilvl'))+2))+'.'
+            }
+            if valid==set(range(9)):defs[value(definition,'abstractNumId')]=valid
+        for num in children(root,W,'num'):
+            if value(first(num,W,'abstractNumId')) in defs and not children(num,W,'lvlOverride'):
+                numbers[value(num,'numId')]=[0]*9
+    for i,n in enumerate(aa):
+        if n.localName!='p':continue
+        raw=norm(visible_text(n))
+        m=HEADING_LABEL.fullmatch(raw)
+        if m:sources.setdefault(m[2],[]).append((i,m[1]))
+    for i,n in enumerate(bb):
+        if n.localName!='p':continue
+        pp=first(n,W,'pPr')
+        explicit=bool(re.search(r'Heading[1-9]$',paragraph_style(n)))
+        if not explicit and value(first(pp,W,'outlineLvl')) not in set(map(str,range(9))):continue
+        raw=norm(visible_text(n));m=HEADING_LABEL.fullmatch(raw)
+        num=first(pp,W,'numPr');numeral=value(first(num,W,'numId'));depth=value(first(num,W,'ilvl'))
+        if not numeral or numeral=='0':
+            targets.setdefault(m[2] if m else raw,[]).append((i,m[1] if m else None))
+        elif numeral in numbers and depth in set(map(str,range(9))) and not m:
+            seq=numbers[numeral];k=int(depth);seq[k]+=1;seq[k+1:]=[0]*(8-k)
+            targets.setdefault(raw,[]).append((i,'.'.join(map(str,seq[:k+1])) if all(seq[:k+1]) else None))
+    source_equivalent={};target_equivalent={};changed=0
+    for label, src in sources.items():
+        dst=targets.get(label,[])
+        if len(src)!=1 or len(dst)!=1:continue
+        (i,original), (j,observed)=src[0],dst[0]
+        if original==observed or (i in local_steps and observed and '.' in observed and observed.rsplit('.',1)[1]==original):
+            source_equivalent[i]=label;target_equivalent[j]=label
+        else:changed+=1
+    return ([(i,source_equivalent.get(i,s)) for i,s in pa],
+            [(i,target_equivalent.get(i,s)) for i,s in pb],changed)
+
+def exact_chart_title_captions(a,b):
+    """Prove that a new caption repeats unchanged data from its own chart."""
+    aa,bb=children(body(a)),children(body(b))
+    figure_start=re.compile(r'^\s*(?:рисунок|рис\.)\s*(?:№\s*)?\d+',re.I)
+    figure=re.compile(r'^\s*(?:рисунок|рис\.)\s*(?:№\s*)?\d+\s*[-–—:.]\s*(\S.*)$',re.I)
+    def chart_blocks(pkg,blocks):
+        hits=[]
+        for i,n in enumerate(blocks):
+            if n.localName!='p' or visible_text(n).strip():continue
+            charts=n.getElementsByTagNameNS(C,'chart')
+            if len(charts)!=1 or len(n.getElementsByTagNameNS(W,'drawing'))!=1:continue
+            relation=pkg.rels.get(pkg.main,{}).get(charts[0].getAttributeNS(REL[:-1],'id'))
+            if relation and relation[0]==REL+'chart' and not relation[2] and relation[1] in pkg.parts:
+                hits.append((i,relation[1]))
+        return hits
+    before,after=chart_blocks(a,aa),chart_blocks(b,bb)
+    if [p for _,p in before]!=[p for _,p in after]:return set()
+    def adjacent(blocks,i,step):
+        j=i+step
+        while 0<=j<len(blocks):
+            n=blocks[j]
+            if n.localName!='p':return None
+            if visible_text(n).strip():return j
+            if any(n.getElementsByTagNameNS(W,k) for k in ('drawing','br','sectPr','fldChar','object','bookmarkStart','bookmarkEnd','footnoteReference')) or n.getElementsByTagNameNS(M,'oMath'):return None
+            j+=step
+        return None
+    allowed=set()
+    for (x,path),(y,_) in zip(before,after):
+        next_caption=adjacent(bb,y,1)
+        if next_caption is None or not paragraph_style(bb[next_caption]).endswith('FKFigureCaption'):continue
+        if any(j is not None and figure_start.match(visible_text(aa[j]).strip())
+               for j in (adjacent(aa,x,-1),adjacent(aa,x,1))):continue
+        m=figure.fullmatch(visible_text(bb[next_caption]).strip())
+        old=a.dom(path).documentElement;new=b.dom(path).documentElement
+        if not m or fingerprint(old,chart_styling)!=fingerprint(new,chart_styling):continue
+        title=first(first(old,C,'chart'),C,'title')
+        if title is None:continue
+        markers=title.getElementsByTagNameNS(A,'t') or title.getElementsByTagNameNS(C,'v')
+        name=' '.join(''.join(n.data for n in el.childNodes if n.nodeType==n.TEXT_NODE) for el in markers)
+        if name.strip() and ' '.join(name.split())==' '.join(m[1].split()):allowed.add(next_caption)
+    return allowed
+
+def unchanged_cover_lines(a,b):
+    """Prove that a cover only split paragraphs at authored line boundaries."""
+    city=re.compile(r'^москва(?:\s*[,–-])?\s+(?:19|20|21)\d{2}(?:\s*г\.?)?$',re.I)
+    work=re.compile(r'^(?:отч[её]т\b|(?:расч[её]тно[-–]графическая|курсовая|лабораторная|контрольная|практическая) работа|домашнее задание|расч[её]тная работа)',re.I)
+    protected=('drawing','object','ins','del','sectPr','fldChar','fldSimple','hyperlink','sdt','footnoteReference','commentRangeStart')
+    def cover(pkg,split):
+        lines=[];has_work=False;had_break=False
+        for i,n in enumerate(children(body(pkg))[:36]):
+            if n.localName!='p' or any(n.getElementsByTagNameNS(W,k) for k in protected) or n.getElementsByTagNameNS(M,'oMath'):
+                return None
+            raw=visible_text(n).strip()
+            if city.fullmatch(' '.join(raw.split())):
+                return (i,lines+[' '.join(raw.split())],had_break) if has_work and i>=3 else None
+            if not raw:continue
+            if any(value(br,'type') not in ('','textWrapping') for br in n.getElementsByTagNameNS(W,'br')):
+                return None
+            has_work|=bool(work.match(raw))
+            if split and any(n.getElementsByTagNameNS(W,k) for k in ('br','cr','tab')):
+                pieces=[s for part in re.split(r'[\r\n\t]+',raw) if (s:=' '.join(part.split()))]
+                had_break|=len(pieces)>1
+                lines.extend(pieces)
+            else:
+                lines.append(' '.join(raw.split()))
+        return None
+    before,after=cover(a,True),cover(b,False)
+    if before and after:
+        # A combined ministry/university header has an explicit institutional
+        # boundary independent of a soft break. Accept the split only at the
+        # exact ministry ending and before a federal institution declaration.
+        ministry=re.compile(r'^(Министерство науки и высшего образования)( Российской Федерации)(?: (Федеральное .+))?$',re.I)
+        lines=before[1]; out=after[1]
+        m=ministry.fullmatch(lines[0]) if lines else None
+        if m and out!=lines:
+            university=([m[3]] if m[3] else [])
+            for parts in (university,
+                          list(re.fullmatch(r'(Федеральное .+?) («.+»)',m[3],re.I).groups())
+                          if m[3] and re.fullmatch(r'(Федеральное .+?) («.+»)',m[3],re.I) else university):
+                if [m[1],m[2].lstrip(),*parts,*lines[1:]]==out:
+                    return before[0],after[0]
+    if before and after and before[2]:
+        if before[1]==after[1]:return before[0],after[0]
+        split=[]
+        for line in before[1]:
+            role=re.fullmatch(r'((?:выполнил[аи]?|проверил[аи]?|исполнитель)\s*:)\s+(\S.*)',line,re.I)
+            if role:split.extend(role.groups())
+            else:split.append(line)
+        if split==after[1]:return before[0],after[0]
+    return None
+
+def exact_assignment_line_split(a,b,pa,pb):
+    """Align the same assignment prose only when its explicit bold label split."""
+    aa,bb=children(body(a)),children(body(b))
+    def clean(n):
+        return n.localName=='p' and all(c.namespaceURI==W and
+            (c.localName=='pPr' or (c.localName=='r' and all(
+             x.namespaceURI==W and x.localName in {'rPr','t'} for x in children(c))))
+            for c in children(n)) and first(first(n,W,'pPr'),W,'sectPr') is None
+    def words(n):return ' '.join(visible_text(n).split())
+    solutions=[i for i,n in enumerate(aa) if clean(n) and norm(words(n)).rstrip(':.')=='решение']
+    if len(solutions)!=1:return pb
+    sources=[]
+    for i,n in enumerate(aa[:solutions[0]]):
+        if not clean(n):continue
+        matched=re.fullmatch(r'(Задание[.:]) (\S.*)',words(n),re.I)
+        if not matched:continue
+        run=next((r for r in children(n,W,'r') if words(r)),None)
+        bold=first(first(run,W,'rPr'),W,'b')
+        if run is not None and words(run)==matched[1] and bold is not None and value(bold) not in ('0','false','off'):
+            sources.append((i,matched))
+    if len(sources)!=1:return pb
+    i,matched=sources[0]
+    targets=[j for j,n in enumerate(bb[:-1]) if n.localName=='p' and
+        words(n)==matched[1] and re.search(r'Heading1$',paragraph_style(n)) and
+        clean(bb[j+1]) and words(bb[j+1])==matched[2]]
+    if len(targets)!=1:return pb
+    j=targets[0]
+    if not any(k==i for k,_ in pa):return pb
+    ids={k for k,_ in pb}
+    if j not in ids or j+1 not in ids:return pb
+    return [(k,heading_key(words(aa[i])) if k==j else t) for k,t in pb if k!=j+1]
+
+def caption_relocations(source, output):
+    """Prove bounded caption moves without discarding changes to body text.
+
+    The authored caption is unique and unchanged, only an ordinary paragraph
+    separates it from the correct object, and the same object is uniquely
+    identifiable in the output. Layout itself is still unverified.
+    """
+    cap=re.compile(r'^(таблица|табл\.?|рисунок|рис\.?)\s*(?:№\s*)?'
+                   r'((?:[а-яa-z]\.)?\d+)(?!\d)(?:\s*[.\-–—:]\s*|\s+)(\S.*)$',re.I)
+    forbidden={'drawing','object','fldChar','fldSimple','hyperlink','sectPr',
+               'bookmarkStart','bookmarkEnd','footnoteReference','commentRangeStart',
+               'commentRangeEnd','commentReference','ins','del','sdt','numPr','outlineLvl'}
+    def keys(nodes):
+        result={}
+        for i,n in enumerate(nodes):
+            if n.namespaceURI!=W or n.localName!='p':continue
+            if (m:=cap.fullmatch(norm(visible_text(n)))) and not n.getElementsByTagNameNS(M,'oMath'):
+                key=('table' if m[1].casefold().startswith('табл') else 'figure',m[2],m[3])
+                result.setdefault(key,[]).append(i)
+        return result
+
+    def plain(n):
+        return (n.namespaceURI==W and n.localName=='p' and
+            not any(c.localName in forbidden for c in n.getElementsByTagNameNS(W,'*'))
+            and not n.getElementsByTagNameNS(M,'oMath')
+            and not re.search(r'Heading[1-9]$|FKUnnumbered(?:Sub)?$|FKAppendix$|TOC\d*$',paragraph_style(n)))
+    def at(nodes,i,step):
+        for j in range(i+step,i+9*step,step):
+            if not 0<=j<len(nodes):return None
+            n=nodes[j]
+            if not plain(n) or visible_text(n).strip():return j
+        return None
+
+    def key_for(pkg,n,kind):
+        if kind=='table':
+            if n.namespaceURI!=W or n.localName!='tbl' or n.getElementsByTagNameNS(W,'tbl'):return None
+            r=rows(n)
+            return tuple(r) if len(r)>=2 and any(c[0] for row in r for c in row) else None
+        if n.namespaceURI!=W or n.localName!='p' or visible_text(n).strip():return None
+        drawings=n.getElementsByTagNameNS(W,'drawing')
+        blips=drawings[0].getElementsByTagNameNS(A,'blip') if len(drawings)==1 else []
+        if len(blips)!=1 or blips[0].getAttributeNS(REL[:-1],'link'):return None
+        rel=pkg.rels.get(pkg.main,{}).get(blips[0].getAttributeNS(REL[:-1],'embed'))
+        if not rel or rel[0]!=REL+'image' or rel[2] or rel[1] not in pkg.parts:return None
+        return hashlib.sha256(pkg.parts[rel[1]]).digest()
+
+    aa,bb=children(body(source)),children(body(output))
+    src,dst=keys(aa),keys(bb)
+    catalogue_a={kind:{i:q for i,n in enumerate(aa) if (q:=key_for(source,n,kind)) is not None}
+                     for kind in ('table','figure')}
+    catalogue_b={kind:{i:q for i,n in enumerate(bb) if (q:=key_for(output,n,kind)) is not None}
+                     for kind in ('table','figure')}
+    verified=[]
+    for key,positions in src.items():
+        targets=dst.get(key,[])
+        if len(positions)!=1 or len(targets)!=1:continue
+        kind=key[0]; step=1 if kind=='table' else -1
+        i,j=positions[0],targets[0]
+        if not paragraph_style(bb[j]).endswith('FKTableCaption' if step==1 else 'FKFigureCaption'):continue
+        mid=at(aa,i,step)
+        if mid is None or not plain(aa[mid]):continue
+        content=norm(visible_text(aa[mid]))
+        if not content or cap.fullmatch(content) or CONT.match(content):continue
+        peer=at(aa,mid,step)
+        op=at(aa,i,-step)
+        target=at(bb,j,step)
+        qa=catalogue_a[kind];qb=catalogue_b[kind]
+        if op in qa or peer not in qa or target not in qb:continue
+        chosen,placed=qa[peer],qb[target]
+        eq=(lambda x,y:x[:len(y)]==y) if kind=='table' else (lambda x,y:x==y)
+        if not eq(chosen,placed):continue
+        if sum(eq(x,placed) for x in qa.values())!=1:continue
+        if sum(eq(chosen,x) for x in qb.values())!=1:continue
+        # The intervening prose must still be the same and remain on the
+        # original side of the object. Only the caption can change position.
+        moved=at(bb,j,-step)
+        if moved is None or not plain(bb[moved]) or norm(visible_text(bb[moved]))!=content:continue
+        if sum(norm(visible_text(n))==content for n in aa if plain(n))!=1:continue
+        if sum(norm(visible_text(n))==content for n in bb if plain(n))!=1:continue
+        verified.append((i,j))
+    return verified
+
+
+def compare(source, output):
+    a,b=source if isinstance(source,Package) else Package(source),output if isinstance(output,Package) else Package(output); issues=[]
+    def issue(code, severity='review', **detail): issues.append(dict(code=code,severity=severity,**detail))
+    # A protected form can include a signed table or fixed-length signature
+    # line. Do not silently certify their inherited or non-profile typography.
+    from .analyze import protected_front
+    protected=protected_front(body(b))
+    if protected:
+        for n in children(body(b)):
+            if n not in protected:break
+            label=norm(visible_text(n))
+            if label=='задание на практику':break
+            # A protected form is deliberately not reflowed. For explicit
+            # academic/person labels, require proof of 14 pt on actual text.
+            # Do not infer the size of inherited styles or resize the form.
+            # Punctuation, an empty signature and tab runs are not labels.
+            if (n.localName=='p' and re.match(
+                    r'^(?:факультет|кафедра|дисциплина|тема|на тему|выполнил[аи]?|'
+                    r'проверил[аи]?|исполнитель|студент(?:ка)? группы|руководитель|'
+                    r'преподаватель|оценка|рейтинг)\b',label)
+                    and any(any(c.isalnum() for c in visible_text(run))
+                            and value(first(first(run,W,'rPr'),W,'sz'))!='28'
+                            for run in n.getElementsByTagNameNS(W,'r'))):
+                issue('protected_cover_requires_layout_review',reason='label_size_unverified')
+                break
+            if n.localName=='tbl' or any(
+                    re.fullmatch(r'[_ .–-]{12,}',visible_text(run))
+                    and value(first(first(run,W,'rPr'),W,'sz'))!='28'
+                    for run in children(n,W,'r')):
+                issue('protected_cover_requires_layout_review')
+                break
+    old_toc=contents_inventory(a);new_toc=contents_inventory(b)
+    if len(new_toc[0])>max(1,len(old_toc[0])) or (new_toc[1] and new_toc[2] and not (old_toc[1] and old_toc[2])):
+        issue('duplicate_contents','error')
+    if new_toc[3]:
+        if new_toc[3]!=old_toc[3]:issue('invalid_contents_target','error',count=len(new_toc[3]))
+        else:issue('invalid_contents_target_preserved',count=len(new_toc[3]))
+    if new_toc[1] and not new_toc[2]:issue('manual_contents_unverified')
+    # A reproduced blank caption is not a confirmed scientific title. Read
+    # final visible labels separately from the formatter and keep the full
+    # source/output token comparison below (including the placeholder text).
+    unfilled=[]
+    for node in children(body(b),W,'p'):
+        if not paragraph_style(node).endswith('FKTableCaption'):continue
+        match=re.fullmatch(r'Таблица\s+([0-9]{1,5})\s*[–—-]\s*\[Название таблицы\]',visible_text(node).strip())
+        if match:unfilled.append(match[1])
+    if unfilled:issue('table_title_unconfirmed',numbers=unfilled,count=len(unfilled))
+    old_markers,new_markers=set(),set()
+    old,new=tables(a,old_markers),tables(b,new_markers)
+    if old!=new:
+        issue('table_cells_or_order_changed','error',source_tables=len(old),output_tables=len(new),source_rows=sum(map(len,old)),output_rows=sum(map(len,new)))
+    if [fingerprint(n) for n in a.document.getElementsByTagNameNS(M,'oMath')]!=[fingerprint(n) for n in b.document.getElementsByTagNameNS(M,'oMath')]: issue('omml_changed','error')
+    label_changes=sum(x is not None and x!=y for x,y in zip(equation_labels(a),equation_labels(b)))
+    if label_changes:issue('equation_label_changed',count=label_changes)
+    drawing_match=drawing_ids(a)==drawing_ids(b)
+    if not drawing_match: issue('drawing_identity_or_order_changed','error')
+    old_links,new_links=external_hyperlinks(a),external_hyperlinks(b)
+    missing_links=old_links-new_links; added_links=new_links-old_links
+    if missing_links:issue('external_hyperlinks_changed','error',missing=sum(missing_links.values()))
+    if added_links:issue('external_hyperlinks_added',count=sum(added_links.values()))
+    source_notes, output_notes = note_inventory(a), note_inventory(b)
+    if source_notes[0] != output_notes[0]:issue('note_references_changed','error')
+    if source_notes[1] != output_notes[1]:issue('note_content_changed','error')
+    source_indices = scientific_indices(a)
+    if source_indices != scientific_indices(b) or (source_indices and _index_moved(a, b)):
+        issue('scientific_indices_changed', 'error')
+    for path,data in a.parts.items():
+        if a.content_type(path).endswith('.chart+xml') and (path not in b.parts or fingerprint(a.dom(path).documentElement,chart_styling)!=fingerprint(b.dom(path).documentElement,chart_styling)): issue('chart_data_changed','error',part=path)
+        if any(x in path for x in ('/media/','/embeddings/')) and b.parts.get(path)!=data: issue('embedded_payload_changed','error',part=path)
+    pa,pb=paragraphs(a,old_markers),paragraphs(b,new_markers)
+    if drawing_match:
+        repeated_titles=exact_chart_title_captions(a,b)
+        pb=[(i,s) for i,s in pb if i not in repeated_titles]
+    pb=exact_assignment_line_split(a,b,pa,pb)
+    pa,pb,heading_changes=heading_number_controls(a,b,pa,pb)
+    if heading_changes:issue('heading_identifier_changed',count=heading_changes)
+    from .title import blank_title_prefix
+    from .analyze import find_cover,protected_front,suspected_cover
+    generated=blank_title_prefix(body(b))
+    if (generated is not None and not find_cover(body(a)) and not protected_front(body(a))
+            and not suspected_cover(body(a))):
+        pb=[(i,s) for i,s in pb if i>generated]
+    cover=unchanged_cover_lines(a,b)
+    if cover:
+        pa=[(i,s) for i,s in pa if i>cover[0]]
+        pb=[(i,s) for i,s in pb if i>cover[1]]
+    proved_relocations=0
+    legacy_order_diff=[s for _,s in pa]!=[s for _,s in pb]
+    if legacy_order_diff and drawing_match and old==new:
+        relations=caption_relocations(a,b)
+        active_a=set(i for i,_ in pa);active_b=set(i for i,_ in pb)
+        allowed=[(i,j) for i,j in relations if i in active_a and j in active_b]
+        ai={i for i,_ in allowed};bi={j for _,j in allowed}
+        if allowed:
+            pa_new=[(i,s) for i,s in pa if i not in ai]
+            pb_new=[(i,s) for i,s in pb if i not in bi]
+            if [s for _,s in pa_new]==[s for _,s in pb_new]:
+                pa,pb=pa_new,pb_new
+                proved_relocations=len(allowed)
+    old_s=[s for _,s in pa]; new_s=[s for _,s in pb]
+    # Compare independently tokenized text (not concatenated XML text). Keep
+    # punctuation in numbers; report differences rather than silently accepting.
+    tokens=lambda ps: Counter(re.findall(r'[+-]?\d+(?:[,.]\d+)?|[^\W\d_]+', ' '.join(ps), re.UNICODE))
+    missing=tokens(old_s)-tokens(new_s); added=tokens(new_s)-tokens(old_s)
+    if missing: issue('source_tokens_missing_or_rewritten',count=sum(missing.values()),examples=list(missing)[:12])
+    if added: issue('output_tokens_added_or_rewritten',count=sum(added.values()),examples=list(added)[:12])
+    new_set=set(new_s)
+    for i in range(len(old_s)-1):
+        left,right=old_s[i:i+2]
+        if left in new_set and right in new_set: continue
+        if left+' '+right in new_set or left+right in new_set:
+            issue('paragraph_boundary_joined',source_blocks=[pa[i][0],pa[i+1][0]])
+    if Counter(old_s)==Counter(new_s) and old_s!=new_s: issue('paragraph_order_changed')
+    elif old_s!=new_s and not missing and not added: issue('paragraph_text_or_order_changed')
+    # Separate physical layout requirement from XML-level content acceptance.
+    audit={'status':'FAIL' if any(x['severity']=='error' for x in issues) else ('REVIEW' if issues else 'PASS'), 'issues':issues, 'rendered_layout':'UNVERIFIED'}
+    if proved_relocations:audit['verified_caption_relocations']=proved_relocations
+    return audit
+
+
+def repeat_signature(data):
+    p=Package(data)
+    return {'tables':tables(p),'paragraphs':[s for _,s in paragraphs(p)],
+            'toc_fields':sum(1 for n in p.document.getElementsByTagNameNS(W,'instrText') if re.match(r'^\s*TOC\b',''.join(c.data for c in n.childNodes if c.nodeType==c.TEXT_NODE))),
+            'captions':[norm(visible_text(n)) for n in children(body(p),W,'p') if CAP.match(visible_text(n)) or CONT.match(visible_text(n))],
+            'drawings':drawing_ids(p)}

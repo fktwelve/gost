@@ -13,9 +13,9 @@ from .integrity import validate,table_semantics
 from .continuations import add_continuations
 
 
-def _prepare(source):
+def _prepare(source, original=None):
     normalized, warnings = normalize(source)
-    original, out = Package(source), Package(normalized)
+    original, out = original or Package(source), Package(normalized)
     for ns,tag in [(W,'drawing'),(W,'object'),(M,'oMath'),(C,'chart')]:
         if len(original.document.getElementsByTagNameNS(ns,tag)) != len(out.document.getElementsByTagNameNS(ns,tag)):
             raise PackageError('Нарушена сохранность объектов при подготовке.')
@@ -28,8 +28,12 @@ def _prepare(source):
 
 
 def analyze(source, profile=None):
-    normalized, warnings=_prepare(source)
+    from .analyze import analyze_package
+    raw=Package(source);raw_map=analyze_package(raw)
+    normalized, warnings=_prepare(source,raw)
     out=pipeline.analyze(normalized,profile)
+    out['source_blocks']=raw_map['blocks']
+    out['normalization_warnings']=warnings
     out['source_digest']=hashlib.sha256(source).hexdigest()
     out['warnings']=list(dict.fromkeys(out['warnings']+warnings))
     return out
@@ -50,6 +54,30 @@ def _place_cover_city(pkg,profile):
     model=Model(pkg,profile);g=model.geometries[city]
     blocks=children(body)[:cover[0]+1]
     used=sum(model.para(p,g.width).height for p in blocks if p.localName=='p')
+    # A long, ordinary title can overflow even with zero space before its
+    # final city line. Borrow only from our own empty spacer paragraphs.
+    # Never touch visible runs, protected forms, fields, section breaks or
+    # imported blank styles. Do nothing if this cannot fit the whole cover.
+    if used>g.height and all(
+            n.localName=='p' and paragraph_style(n).startswith('FKTitle')
+            and not n.getElementsByTagNameNS(W,'sectPr')
+            and all(c.localName=='pPr' or (c.localName=='r'
+                    and all(v.localName in ('rPr','t') for v in children(c)))
+                    for c in children(n)) for n in blocks):
+        spacers=[]
+        for n in blocks:
+            if paragraph_style(n)!='FKTitleBlank' or any(
+                    c.localName!='pPr' for c in children(n)):continue
+            sp=first(first(n,W,'pPr'),W,'spacing')
+            if tuple(value(sp,k) for k in ('before','after','line','lineRule'))!=('0','0','360','auto'):continue
+            spacers.append((sp,model.para(n,g.width).height))
+        # Reserve 8 pt for rendering differences. Keep each blank at least
+        # 1.5 pt high and distribute the reduction evenly across all gaps.
+        if spacers:
+            cut=(used-g.height+160+len(spacers)-1)//len(spacers)
+            if all(height-cut>=30 for _,height in spacers):
+                for sp,height in spacers:
+                    ensure(sp.parentNode,'spacing',{'line':height-cut,'lineRule':'exact'})
     # Small guard protects against differences between Word and the estimator.
     ensure(pp,'spacing',{'before':max(0,g.height-used-60),'after':0,'line':360,'lineRule':'auto'})
     save(pkg,pkg.main,pkg.document);return True
@@ -164,8 +192,9 @@ def _keep_short_tables(pkg, profile):
     """
     model=Model(pkg,profile); front=protected_front(model.body); count=0
     from .page_model import protected_table
+    from .continuations import is_continued_fragment
     for table in children(model.body,W,'tbl'):
-        if table in front or protected_table(table):continue
+        if table in front or protected_table(table) or is_continued_fragment(table):continue
         rows=children(table,W,'tr'); g=model.geometries[table]
         caption=table.previousSibling
         while caption is not None and caption.nodeType!=caption.ELEMENT_NODE:caption=caption.previousSibling
@@ -257,49 +286,89 @@ def _protect_long_table_sections(pkg,profile):
     return changed
 
 
+def native_numeric_page_targets(package):
+    """Known Word TOC rows with separate title and numeric hyperlinks."""
+    if not has_field(package.document,'TOC'):
+        return
+    for row in package.document.getElementsByTagNameNS(W,'p'):
+        if not re.fullmatch(r'(?:FK_)*TOC[1-9]',paragraph_style(row),re.I):continue
+        links=children(row,W,'hyperlink')
+        if len(links)!=2:continue
+        label,number=links;anchor=value(label,'anchor')
+        if not re.fullmatch(r'_Toc[0-9A-Za-z_]+',anchor) or value(number,'anchor')!=anchor:continue
+        if any(link.getAttributeNS(REL[:-1],'id') for link in links) or not text(label).strip():continue
+        runs=children(number,W,'r')
+        if len(runs)!=1 or any(n.localName not in {'rPr','t'} for n in children(runs[0],W)):continue
+        targets=children(runs[0],W,'t')
+        if len(targets)!=1 or not re.fullmatch(r'[1-9][0-9]*',text(number)):continue
+        yield anchor,targets[0]
+
+
 def _fill_cache(package, pages, profile):
     from .styles import formatting
+    from .fields import instruction_groups
     count=0
-    # Some native Word TOCs store the page as a numeric hyperlink, not PAGEREF.
-    # Update only a known TOC row with matching internal title/page anchors.
-    if has_field(package.document,'TOC'):
-        for row in package.document.getElementsByTagNameNS(W,'p'):
-            if not re.fullmatch(r'TOC[1-9]',paragraph_style(row),re.I):
-                continue
-            links=children(row,W,'hyperlink')
-            if len(links)!=2:
-                continue
-            label,number=links
-            anchor=value(label,'anchor')
-            if not re.fullmatch(r'_Toc[0-9A-Za-z_]+',anchor) or anchor not in pages or value(number,'anchor')!=anchor:
-                continue
-            if any(link.getAttributeNS(REL[:-1],'id') for link in links) or not text(label).strip():
-                continue
-            runs=children(number,W,'r')
-            if len(runs)!=1 or any(n.localName not in {'rPr','t'} for n in children(runs[0],W)):
-                continue
-            targets=children(runs[0],W,'t')
-            if len(targets)!=1 or not re.fullmatch(r'[1-9][0-9]*',text(number)):
-                continue
-            new=str(pages[anchor])
-            if text(number)!=new:
-                target=targets[0]
-                while target.firstChild:target.removeChild(target.firstChild)
-                target.appendChild(package.document.createTextNode(new));count+=1
-    for code in package.document.getElementsByTagNameNS(W,'instrText'):
-        m=re.fullmatch(r'\s*PAGEREF (fk_toc_\d+) \\h\s*',text_code(code),re.I)
+    for anchor,target in native_numeric_page_targets(package):
+        if anchor not in pages:continue
+        new=str(pages[anchor])
+        if text_code(target)!=new:
+            while target.firstChild:target.removeChild(target.firstChild)
+            target.appendChild(package.document.createTextNode(new));count+=1
+    # Native Word may instead encode the cached page as a complex PAGEREF
+    # inside one hyperlink, or as w:fldSimple. Restrict native changes to
+    # actual TOC rows; ordinary cross-references must remain untouched.
+    def native_toc_field(node, anchor):
+        if not has_field(package.document,'TOC'):return False
+        while node is not None and node.nodeType==node.ELEMENT_NODE:
+            if node.namespaceURI==W and node.localName=='hyperlink':
+                if value(node,'anchor')!=anchor or node.getAttributeNS(REL[:-1],'id'):return False
+            if node.namespaceURI==W and node.localName=='p':
+                return bool(re.fullmatch(r'(?:FK_)*TOC[1-9]',paragraph_style(node),re.I))
+            node=node.parentNode
+        return False
+    field_pattern=r'\s*PAGEREF\s+(fk_toc_\d+|_Toc[0-9A-Za-z_]+)(?:\s+\\h)?\s*'
+    for field in package.document.getElementsByTagNameNS(W,'fldSimple'):
+        m=re.fullmatch(field_pattern,value(field,'instr'),re.I)
+        if not m or m[1] not in pages or not m[1].lower().startswith('_toc') or not native_toc_field(field,m[1]):continue
+        runs=children(field,W,'r')
+        if len(runs)!=1 or len(children(field))!=1 or any(n.localName not in {'rPr','t'} for n in children(runs[0],W)):continue
+        targets=children(runs[0],W,'t')
+        if len(targets)!=1 or not re.fullmatch(r'[1-9][0-9]*',text(field)):continue
+        new=str(pages[m[1]])
+        if text(field)!=new:
+            target=targets[0]
+            while target.firstChild:target.removeChild(target.firstChild)
+            target.appendChild(package.document.createTextNode(new));count+=1
+    for instruction,fragments in instruction_groups(package.document):
+        code=fragments[-1]
+        if any(n.parentNode.parentNode is not code.parentNode.parentNode for n in fragments):continue
+        m=re.fullmatch(field_pattern,instruction,re.I)
         if not m or m[1] not in pages: continue
+        native=m[1].lower().startswith('_toc')
+        if native and not native_toc_field(code,m[1]):continue
         parent=code.parentNode.parentNode;run=code.parentNode.nextSibling; separated=False; targets=[]
         while run is not None:
             if run.nodeType==run.ELEMENT_NODE:
                 kind=value(first(run,W,'fldChar'),'fldCharType')
                 if kind=='end':
-                    for n in targets:n.parentNode.removeChild(n)
-                    replacement=text_run(parent,str(pages[m[1]]))
+                    new_value=str(pages[m[1]])
+                    if native:
+                        # Only replace an uncomplicated existing numeric result.
+                        if not separated or not targets or not re.fullmatch(r'[1-9][0-9]*',''.join(text_code(n) for n in targets)):break
+                        if any(any(c.localName not in {'rPr','t'} for c in children(n.parentNode)) for n in targets):break
+                    if ''.join(text_code(n) for n in targets)==new_value:
+                        break
+                    for n in targets:
+                        old_run=n.parentNode
+                        old_run.removeChild(n)
+                        if all(x.localName=='rPr' for x in children(old_run)):
+                            old_run.parentNode.removeChild(old_run)
+                    replacement=text_run(parent,new_value)
                     props=ensure(replacement,'rPr')
                     formatting(props,profile['font'],profile['font_half_points'])
                     for tag,val in [('i',0),('iCs',0),('b',0),('bCs',0),('u','none'),('highlight','none'),('caps',0),('smallCaps',0)]:ensure(props,tag,{'val':val})
                     parent.insertBefore(replacement,run);count+=1;break
+                if native and (kind=='begin' or (separated and (run.namespaceURI!=W or run.localName!='r' or any(n.localName not in {'rPr','t'} for n in children(run))))):break
                 if separated:targets.extend(children(run,W,'t'))
                 separated |= kind=='separate'
             run=run.nextSibling
@@ -313,14 +382,19 @@ def text_code(n):
 
 def format_docx(source,profile,options=None):
     options=dict(options or {})
+    profile=dict(profile, preserve_table_grid=True)
     if options.get('source_digest') and options['source_digest']!=hashlib.sha256(source).hexdigest():
         raise PackageError('Документ изменился. Повторите анализ.')
-    normalized,warnings=_prepare(source)
+    from .analyze import analyze_package
+    raw=Package(source);raw_map=analyze_package(raw)
+    normalized,warnings=_prepare(source,raw)
     options.pop('source_digest',None)
     # Generate contents for recognizable reports even if the source lacks it.
     # Preserve genuinely unstructured notes; explicit toc=False remains respected.
-    raw=Package(source); body=first(raw.document.documentElement,W,'body')
-    had_toc=has_field(raw.document,'TOC') or any(n.localName=='p' and text(n).strip().casefold()=='содержание' for n in children(body))
+    body=first(raw.document.documentElement,W,'body')
+    from .toc import manual_toc_region,toc_header_label
+    had_toc=(has_field(raw.document,'TOC') or manual_toc_region(body) is not None
+             or any(n.localName=='p' and toc_header_label(text(n)) for n in children(body)))
     if not had_toc and not options.get('force_toc',False):
         from .analyze import analyze_package
         headings=[b for b in analyze_package(Package(normalized))['blocks'] if b['kind'] in {'heading','unnumbered_heading','appendix'} and b['level']==1]
@@ -330,26 +404,21 @@ def format_docx(source,profile,options=None):
             profile=dict(profile,chapter_new_page=False)
         else:
             profile=dict(profile,chapter_new_page=True)
-    result=pipeline.format_docx(normalized,profile,options)
+    # Freeze recognition before style application. Report raw and normalized
+    # maps separately; overrides use the normalized IDs shown by analyze().
+    from .analyze import analyze_package
+    prepared=Package(normalized);recognition=analyze_package(prepared)
+    recognition['source_digest']=hashlib.sha256(normalized).hexdigest()
+    options.setdefault('round_table_values',False)
+    result=pipeline.format_docx(normalized,profile,options,recognition=recognition,package=prepared,defer_figure_pairs=True)
     base=result['bytes'];pkg=Package(base)
     from .strict import visual_contract
     visual_contract(pkg,profile)
     from .cover_contract import normalize_cover,isolate_contents
-    normalize_cover(pkg,profile)
+    normalize_cover(pkg,profile,missing_placeholders=options.get("legacy_title_placeholders",False))
     isolate_contents(pkg,profile)
-    from .bibliography import HEADINGS as bibliography_headings
-    protected=protected_front(first(pkg.document.documentElement,W,'body'))
-    for node in children(first(pkg.document.documentElement,W,'body'),W,'p'):
-        if node in protected:continue
-        label=' '.join(text(node).casefold().split())
-        if label in (bibliography_headings | {'список использованных источников', 'список источников'}) and not paragraph_style(node).startswith('TOC'):
-            props=ensure(node,'pPr')
-            ensure(ensure(props,'numPr'),'numId',{'val':0})
-        elif label=='содержание' and not paragraph_style(node).startswith('TOC') and has_field(pkg.document,'TOC'):
-            props=ensure(node,'pPr')
-            ensure(props,'jc',{'val':'center'})
-            for run_props in [ensure(props,'rPr'),*(ensure(r,'rPr') for r in children(node,W,'r'))]:
-                ensure(run_props,'b',{'val':1});ensure(run_props,'bCs',{'val':1})
+    from .cover_contract import enforce_title_sizes
+    enforce_title_sizes(pkg,profile)
     _place_cover_city(pkg,profile)
     _fit_protected_cover(pkg,profile)
     # Suppress only unmistakable draft-only headers; retain unrelated header contents.
@@ -380,15 +449,27 @@ def format_docx(source,profile,options=None):
     # Re-evaluate remaining space after table fragmentation and its required gaps.
     if options.get('drawings',True):
         applied.extend(apply_image_plan(pkg,Model(pkg,profile).plan(min_scale=.72)))
+        from .objects import fit_captioned_pairs
+        fit_captioned_pairs(pkg,profile)
     guarded_sections=_protect_long_table_sections(pkg,profile) if options.get('tables',True) else 0
     # Recompute after changing geometry and after adding cached page digits.
     for _ in range(3):
         plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)
         if not _fill_cache(pkg,plan['bookmarks'],profile):break
-    plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)
+    else:
+        plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)
     output=pkg.write()
     audit=validate(base,output,{'expected_tables':expected_tables})
     if audit['status']!='PASS':raise PackageError('Не пройдена проверка после расчёта страниц: '+str(audit['checks']))
     result.update(bytes=output,audit=audit,field_update_state='estimated',layout={'pages_estimated':plan['pages'],'images_scaled':len(applied),'table_continuations':continuations,'protected_table_sections':guarded_sections,'warnings':plan['warnings']})
     result['warnings']=list(dict.fromkeys(warnings+result['warnings']+pkg.warnings+plan['warnings']+['page_numbers_estimated']+(['table_continuation_needs_word_check'] if any(s['kind']=='table_continuation_review' for s in plan['suggestions']) else [])))
+    from .acceptance import compare
+    independent=compare(raw,output)
+    result['independent_acceptance']=independent
+    result['recognition']={'blocks':recognition['blocks'], 'basis':'normalized_input', 'source_blocks':raw_map['blocks'], 'normalization_warnings':warnings}
+    if independent['status']!='PASS':
+        result['warnings'].append('independent_acceptance_'+independent['status'].lower())
+        result['warnings'].extend('Контроль: '+i['code'] for i in independent['issues'])
+    ambiguous=[b['id'] for b in recognition['blocks'] if b.get('review_required') and str(b['id']) not in options.get('overrides',{})]
+    if ambiguous: result['warnings'].append('Неоднозначные блоки (ID): '+', '.join(map(str,ambiguous)))
     return result

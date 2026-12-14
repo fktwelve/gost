@@ -1,0 +1,102 @@
+import { test, expect } from '@playwright/test';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+test('a detached figure caption joins its own image while the explanatory prose is retained', async ({page},info) => {
+  const input=info.outputPath('caption-source.docx');
+  const output=info.outputPath('caption-result.docx');
+  mkdirSync(dirname(input),{recursive:true});
+  execFileSync('python3',['-c',[
+    'from pathlib import Path',
+    'import sys',
+    'from tests.test_caption_relocation_evidence import doc_picture_fixture',
+    "Path(sys.argv[1]).write_bytes(doc_picture_fixture(['Вводное описание.',(180,20,20),'Порядок измерений описан отдельно.','Рисунок 1 – Схема установки','Отдельное пояснение.']))",
+  ].join('\n'),input]);
+  await page.goto('/gost/');
+  await page.getByLabel('Исходный документ').setInputFiles(input);
+  const action=page.getByRole('button',{name:'Оформить документ'});
+  await expect(action).toBeEnabled({timeout:30000});
+  await action.click();
+  const link=page.getByRole('link',{name:'Скачать DOCX'});
+  await expect(link).toBeVisible({timeout:30000});
+  const ready=page.waitForEvent('download');await link.click();
+  await (await ready).saveAs(output);
+  execFileSync('python3',['-c',[
+    'from pathlib import Path',
+    'import sys',
+    'from engine_py.fkgost.acceptance import compare,Package,body,visible_text',
+    'from engine_py.fkgost.opc import W,children',
+    'a,b=[Package(Path(x).read_bytes()) for x in sys.argv[1:3]]',
+    'e=compare(a,b); assert e["status"]=="PASS" and e["verified_caption_relocations"]==1, e',
+    'lines=[visible_text(n) for n in children(body(b),W,"p")]',
+    'assert lines.index("Рисунок 1 – Схема установки") < lines.index("Порядок измерений описан отдельно.")',
+    'assert lines.count("Порядок измерений описан отдельно.")==1',
+  ].join('\n'),input,output]);
+});
+
+test('a comparative table reuses its verified source label in the downloaded DOCX', async ({page},info) => {
+  const input=info.outputPath('comparison.docx');
+  const output=info.outputPath('comparison-result.docx');
+  mkdirSync(dirname(input),{recursive:true});
+  execFileSync('python3',['-c',[
+    'from pathlib import Path',
+    'import sys',
+    'from tests.test_comparison_table_caption import make, sample',
+    "Path(sys.argv[1]).write_bytes(make(sample('Сравнение нагрева и охлаждения', 'Нагрев', 'Охлаждение')))",
+  ].join('\n'),input]);
+  await page.goto('/gost/');
+  await page.getByLabel('Исходный документ').setInputFiles(input);
+  const action=page.getByRole('button',{name:'Оформить документ'});
+  await expect(action).toBeEnabled({timeout:30000});
+  await action.click();
+  const link=page.getByRole('link',{name:'Скачать DOCX'});
+  await expect(link).toBeVisible({timeout:30000});
+  const ready=page.waitForEvent('download');await link.click();
+  await (await ready).saveAs(output);
+  execFileSync('python3',['-c',[
+    'from pathlib import Path',
+    'import sys',
+    'from engine_py.fkgost.acceptance import compare, Package, body, tables',
+    'from engine_py.fkgost.analyze import text',
+    'from engine_py.fkgost.fields import has_field',
+    'from tests.test_comparison_table_caption import captions',
+    'a,b=[Path(x).read_bytes() for x in sys.argv[1:3]]',
+    'assert tables(Package(a))==tables(Package(b))',
+    'assert compare(a,b)["status"]=="PASS"',
+    'rows=captions(b); assert len(rows)==1 and has_field(rows[0],"SEQ")',
+    'assert text(rows[0])=="Таблица 1 – Сравнение нагрева и охлаждения:"',
+    'assert text(body(Package(b))).count("Сравнение нагрева и охлаждения:")==1',
+  ].join('\n'),input,output]);
+});
+
+test('unproven table titles are editable and remain REVIEW after re-upload',async ({page},info)=>{
+  const input=info.outputPath('numbers.docx');
+  execFileSync('python3',['-c',[
+    'from pathlib import Path','import sys',
+    'from tests.test_comparison_table_caption import make, p, table',
+    "Path(sys.argv[1]).write_bytes(make(p('Материалы.')+table([['Код'],['004217']])))",
+  ].join('\n'),input]);
+  let source=input;
+  for (const n of [1,2]) {
+    const output=info.outputPath('copy'+n+'.docx');
+    await page.goto('/gost/');
+    await page.getByLabel('Исходный документ').setInputFiles(source);
+    const action=page.getByRole('button',{name:'Оформить документ'});
+    await expect(action).toBeEnabled({timeout:60000});await action.click();
+    const link=page.getByRole('link',{name:'Скачать DOCX'});
+    await expect(link).toBeVisible({timeout:60000});
+    await expect(page.getByText(/Таблицы № 1: замените/).first()).toBeAttached();
+    const ready=page.waitForEvent('download');await link.click();
+    await (await ready).saveAs(output);
+    execFileSync('python3',['-c',[
+      'from pathlib import Path','import sys',
+      'from tests.test_comparison_table_caption import captions,text,compare,tables,Package',
+      'a,b=[Path(x).read_bytes() for x in sys.argv[1:3]]',
+      'assert tables(Package(a))==tables(Package(b))',
+      'assert [text(n) for n in captions(b)]==["Таблица 1 – [Название таблицы]"]',
+      'assert compare(a,b)["status"]=="REVIEW"',
+    ].join('\n'),source,output]);
+    source=output;
+  }
+});

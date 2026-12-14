@@ -34,13 +34,14 @@ def style_specs(profile):
         "FKUnnumbered": ParagraphStyle("Заголовок без номера", "center", line=heading_line, bold=True, outline=0, keep_next=True, new_page=True),
         "FKUnnumberedSub": ParagraphStyle("Подзаголовок без номера", "center", line=heading_line, bold=True, outline=1, keep_next=True),
         "FKTitleUniversity": ParagraphStyle("Титульник - университет", "center", size=32, line=360),
-        "FKTitleWork": ParagraphStyle("Титульник - вид работы", "center", line=360, bold=True),
+        "FKTitleWork": ParagraphStyle("Титульник - вид работы", "center", size=profile["font_half_points"], line=360, bold=True),
+        "FKTitleTopic": ParagraphStyle("Титульник - тема", "center", size=profile["font_half_points"], line=360),
         "FKTitleMain": ParagraphStyle("Титульник - основной", "center", line=360),
         "FKTitlePerson": ParagraphStyle("Титульник - исполнитель", "right", line=360),
         "FKTitleCity": ParagraphStyle("Титульник - город и год", "center", line=360),
         "FKTitleSpacer": ParagraphStyle("Титульник - компактный интервал", "center", size=4, line=40),
         "FKTitleBlank": ParagraphStyle("Титульник - пустой абзац", "center", line=360),
-        "FKTOCHeader": ParagraphStyle("Содержание - заголовок", "left", line=360, bold=True, keep_next=True),
+        "FKTOCHeader": ParagraphStyle("Содержание - заголовок", "center", line=360, bold=True, keep_next=True),
         "FKCellText": ParagraphStyle("Таблица - текст", "center", size=profile["font_half_points"]),
         "FKCellNumber": ParagraphStyle("Таблица - числа", "center", size=profile["font_half_points"]),
         "FKCellHeader": ParagraphStyle("Таблица - шапка", "center", size=profile["font_half_points"]),
@@ -288,6 +289,7 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
     body = first(package.document.documentElement, W, "body")
     blocks = children(body)
     heading_num = None
+    heading_sequence = [0] * 9
     for block in analysis["blocks"]:
         node = blocks[block["id"]]
         override = (overrides or {}).get(str(block["id"]), {})
@@ -300,15 +302,27 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             props = assign(node, ids[f"Heading{level}"], preserve_breaks=previous_is_toc)
             if level == 1:
                 ensure(props, "pageBreakBefore", {"val": int(profile.get("chapter_new_page", True))})
-            prefix = re.match(r"^(\s*\d{1,3}(?:\.\d{1,3})*[.)]?\s+)(?=\S)", text(node))
-            if prefix and not strip_simple_prefix(node, prefix.group(1)):
-                remove(props, "numPr")
-                continue
+            prefix = re.match(r"^(\s*(\d{1,3}(?:\.\d{1,3})*)[.)]?\s+)(?=\S)", text(node))
+            next_sequence = list(heading_sequence)
+            next_sequence[level-1] += 1
+            next_sequence[level:] = [0] * (9-level)
+            generated = ".".join(map(str,next_sequence[:level])) if all(next_sequence[:level]) else ""
+            # Only replace an explicit number with the same rendered number.
+            # Gaps / unusual hierarchy may be intentional cross-reference IDs.
+            local_step = bool(prefix and generated and level==2 and "local_solution_step" in block.get("evidence", [])
+                              and re.fullmatch(r'\s*\d{1,2}\)\s+',prefix[1]) and prefix[2]==generated.split('.')[-1])
+            literal_number = prefix and ((prefix[2]!=generated and not local_step) or not strip_simple_prefix(node,prefix[1]))
             for run in children(node, W, "r"):
                 remove(run, "lastRenderedPageBreak")
-            if heading_num is None:
-                heading_num = numbering(package, "fkgost Headings", 9, ids)
-            apply_number(props, heading_num, level - 1)
+            if literal_number:
+                # Direct numId 0 suppresses any inherited heading numbering.
+                apply_number(props,"0",level-1)
+                package.warnings.append("heading_numbering_preserved_review")
+            else:
+                if heading_num is None:
+                    heading_num = numbering(package, "fkgost Headings", 9, ids)
+                apply_number(props, heading_num, level - 1)
+                heading_sequence = next_sequence
         elif role == "unnumbered_heading":
             props = assign(node, ids["FKUnnumbered"], keep_list=False)
             ensure(props, "ind", {"left": 0, "right": 0, "firstLine": 0})

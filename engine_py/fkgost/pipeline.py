@@ -2,15 +2,15 @@
 import hashlib
 import re
 
-from .analyze import analyze_package, text
+from .analyze import analyze_package, paragraph_style, text
 from .bibliography import PREFIX, apply_bibliography, bibliography_review, locate_entries, review_entry
 from .fields import has_field
 from .integrity import table_semantics, require_text, validate
-from .objects import add_missing_chart_captions, add_missing_table_captions, fit_captioned_pairs, apply_objects, object_spacing, round_table_values, rounded_table_number
+from .objects import add_missing_chart_captions, add_missing_table_captions, comparison_table_titles, fit_captioned_pairs, apply_objects, object_spacing, round_table_values, rounded_table_number
 from .opc import W, Package, PackageError, children, first
 from .references import apply_references, map_references, number_display_equations, plain_paragraph, public_links
 from .styles import apply_styles
-from .title import add_title, find_cover, format_existing_cover, normalize_institution, pagination, update_title_year
+from .title import add_title, add_blank_title, find_cover, format_existing_cover, normalize_institution, pagination, update_title_year
 from .toc import add_toc, request_update, compact_layout_gaps, normalize_toc_runs
 
 
@@ -22,6 +22,8 @@ def analyze(source, profile=None):
     result["links"] = public_links(map_references(package))
     result["bibliography"] = bibliography_review(package)
     cover = find_cover(body)
+    from .analyze import protected_front, suspected_cover
+    result["cover_state"] = "present" if cover else ("uncertain" if protected_front(body) or suspected_cover(body) else "absent")
     result["existing_cover"] = None if cover is None else {
         "last_block": cover[0], "city_line": text(cover[1]),
         "preview": [text(node)[:160] for node in children(body)[:cover[0] + 1]],
@@ -62,9 +64,9 @@ def reference_text_changes(plan, expected):
         expected[node] = original
 
 
-def format_docx(source, profile, options=None):
+def format_docx(source, profile, options=None, recognition=None, package=None, *, defer_figure_pairs=False):
     options = options or {}
-    package = Package(source)
+    package = package or Package(source)
     digest = options.get("source_digest")
     if digest and digest != hashlib.sha256(source).hexdigest():
         raise PackageError("Документ изменился. Повторите анализ.")
@@ -76,7 +78,10 @@ def format_docx(source, profile, options=None):
     nodes = children(body)
     paragraphs = list(package.document.getElementsByTagNameNS(W, "p"))
     expected = {node: text(node) for node in paragraphs}
-    analysis = analyze_package(package)
+    analysis = recognition if recognition is not None else analyze_package(package)
+    if (recognition is not None and recognition.get("source_digest") != hashlib.sha256(source).hexdigest()) or len(analysis["blocks"]) != len(nodes):
+        raise PackageError("Карта структуры не соответствует документу.")
+    analysis = dict(analysis, blocks=[dict(b) for b in analysis["blocks"]])
     references = map_references(package)
     bibliography = locate_entries(package)
     for index in bibliography:
@@ -89,6 +94,11 @@ def format_docx(source, profile, options=None):
                 or analysis["blocks"][int(ident)]["kind"] not in
                 {"heading", "candidate_heading", "paragraph", "list", "unnumbered_heading", "appendix"}):
             raise PackageError("Произвольное изменение класса этого блока не поддерживается.")
+    managed_figures = {
+        n for n in nodes
+        if n.localName == "p" and re.fullmatch(r"(?:FK_)*FKFigure", paragraph_style(n))
+    }
+    source_titles = comparison_table_titles(nodes, analysis['blocks'], overrides) if options.get('tables', True) else {}
     ids = apply_styles(package, profile, analysis, overrides, options.get("drawings", True))
     prefixes = style_text_changes(paragraphs, expected, nodes, analysis["blocks"], overrides)
     entries = set(bibliography.values())
@@ -103,7 +113,7 @@ def format_docx(source, profile, options=None):
     if "drawings" in enabled:
         expected.update(add_missing_chart_captions(package, ids, references, options.get("references", True)))
     if enabled:
-        apply_objects(package, profile, ids, enabled)
+        apply_objects(package, profile, ids, enabled, managed_figures=managed_figures)
     require_text(paragraphs, expected)
     if "tables" in enabled and options.get("round_table_values", True):
         permitted = {para: rounded_table_number(expected[para])
@@ -116,7 +126,9 @@ def format_docx(source, profile, options=None):
         require_text(paragraphs, expected)
     expected_tables = table_semantics(package.document)
     if "tables" in enabled:
-        expected.update(add_missing_table_captions(package, ids, references, options.get("references", True)))
+        expected.update(add_missing_table_captions(package, ids, references, options.get("references", True),
+                                                   source_titles=source_titles,
+                                                   placeholders=options.get('table_title_placeholders',False)))
     if options.get("references", True):
         apply_references(package, ids, references)
         reference_text_changes(references, expected)
@@ -136,9 +148,9 @@ def format_docx(source, profile, options=None):
         apply_bibliography(package, ids, bibliography, approvals, profile["first_line_twips"])
     require_text(paragraphs, expected)
 
-    expected.update(normalize_institution(package))
+    if options.get("legacy_title_placeholders",False):expected.update(normalize_institution(package))
     format_existing_cover(package, ids)
-    cover = add_title(package, ids, options.get("title"))
+    cover = add_blank_title(package, ids) if options.get("blank_title") else add_title(package, ids, options.get("title"))
     if options.get("title_year"):
         change = update_title_year(package, options["title_year"])
         if change:
@@ -151,14 +163,16 @@ def format_docx(source, profile, options=None):
         depth = options.get("toc_depth", profile["toc_depth"])
         if type(depth) is not int or depth not in {2, 3}:
             raise PackageError("Допустимая глубина содержания: 2 или 3 уровня.")
-        rebuilt_toc = add_toc(package, ids, depth)
+        header_changes = {}
+        rebuilt_toc = add_toc(package, ids, depth, header_changes=header_changes)
+        expected.update(header_changes)
     else:
         request_update(package)
     if not rebuilt_toc:
         require_text(paragraphs, expected)
     normalize_toc_runs(package, ids, profile["object_width_twips"])
     compact_layout_gaps(package)
-    if "drawings" in enabled:
+    if "drawings" in enabled and not defer_figure_pairs:
         fit_captioned_pairs(package, profile)
     output = package.write()
     audit = validate(source, output, {"expected_text": text(package.document), "expected_tables": expected_tables, "rebuilt_toc": bool(rebuilt_toc)})

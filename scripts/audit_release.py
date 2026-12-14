@@ -7,6 +7,9 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 ALLOW = {
+    "tests/browser-demo.spec.js", "tests/browser-demo-guards.spec.js",
+    "tests/browser-toc-first-pass.spec.js",
+    "tests/browser-options.spec.js", "tests/browser-captions.spec.js",
     ".gitignore", ".nvmrc", ".github/workflows/pages.yml", "README.md",
     "index.html", "package.json", "package-lock.json", "playwright.config.js",
     "tsconfig.json", "vite.config.js", "profiles/default.json", "requirements-pdf.txt",

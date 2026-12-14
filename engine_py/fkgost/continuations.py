@@ -8,6 +8,26 @@ from .fields import text_run
 from .page_model import Model,protected_table,apply_image_plan
 
 
+
+CAPTION_NUMBER = r"((?:[А-ЯЁA-Z]\.)?\d+)\b"
+CONTINUATION = re.compile(r"^\s*Продолжение таблицы\s+"+CAPTION_NUMBER,re.I)
+TABLE_CAPTION = re.compile(r"^\s*Таблица\s+"+CAPTION_NUMBER,re.I)
+
+def is_continued_fragment(table):
+    """Detect an existing continuation group without touching table rows."""
+    cap=table.previousSibling
+    while cap is not None and cap.nodeType!=cap.ELEMENT_NODE:cap=cap.previousSibling
+    if cap is None or cap.localName!='p':return False
+    label=text(cap)
+    if CONTINUATION.match(label):return True
+    first_cap=TABLE_CAPTION.match(label)
+    if first_cap is None:return False
+    nxt=table.nextSibling
+    while nxt is not None and (nxt.nodeType!=nxt.ELEMENT_NODE or (nxt.localName=='p' and not text(nxt).strip() and not nxt.getElementsByTagNameNS(W,'drawing') and not nxt.getElementsByTagNameNS(W,'sectPr'))):nxt=nxt.nextSibling
+    following=CONTINUATION.match(text(nxt)) if nxt is not None and nxt.localName=='p' else None
+    return bool(following and following[1].casefold()==first_cap[1].casefold())
+
+
 def add_continuations(pkg,profile):
     model=Model(pkg,profile);body=model.body;front=protected_front(body);changes=[]
     original_tables=list(pkg.document.getElementsByTagNameNS(W,'tbl')); replacements={}
@@ -27,6 +47,11 @@ def add_continuations(pkg,profile):
         if cap is None or cap.localName!='p':continue
         match=re.match(r'^\s*(?:Таблица|Продолжение таблицы)\s+((?:[А-ЯЁA-Z]\.)?\d+)\b',text(cap),re.I)
         if not match:continue
+        # Already fragmented groups are not candidates for a second split.
+        # A new split here would create another continuation caption/header on
+        # every format pass. Keep the existing group for renderer verification.
+        if is_continued_fragment(table):
+            pkg.warnings.append('table_continuation_needs_word_check');continue
         g=model.geometries[table];block=model.table(table,g.width); ch=model.para(cap,g.width).height
         rows=children(table,W,'tr');headers=rows[:block.header_count];rh=block.row_heights
         # A long table can fit alone yet strand a short closing paragraph on a

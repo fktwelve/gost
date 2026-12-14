@@ -1,17 +1,9 @@
-import { readFileSync,readdirSync } from 'node:fs';
-import { resolve } from 'node:path';
-import { loadPyodide } from '../dist/runtime-0.27.0/pyodide.mjs';
-const file=readdirSync('dist/assets').find(x=>x.startsWith('worker-')&&x.endsWith('.js'));
-const bundle=readFileSync('dist/assets/'+file,'utf8');
-// Packaged local bundle uses a JSON literal embedded at the beginning.
-const marker='const R=';const start=bundle.indexOf(marker)+marker.length;
-const end=bundle.indexOf(',I=',start);if(start<marker.length||end<0)throw Error('Missing embedded core map');
-const mods=JSON.parse(bundle.slice(start,end));
-const expected=readdirSync('engine_py/fkgost').filter(x=>x.endsWith('.py'));
-if(Object.keys(mods).length!==expected.length)throw Error('Different module count');
-for(const [path,content] of Object.entries(mods))if(readFileSync(path,'utf8')!==content)throw Error('Source mismatch '+path);
-console.log('Packaged modules match source:',expected.length);
-const py=await loadPyodide({indexURL:resolve('dist/runtime-0.27.0')+'/'});
+import { readFileSync } from 'node:fs';
+import {loadLocalPyodide} from './node_pyodide_probe.mjs';
+import {embeddedCore} from './embedded_core.mjs';
+const mods=embeddedCore();
+console.log('Packaged modules match source:',Object.keys(mods).length);
+const py=await loadLocalPyodide();
 py.FS.mkdirTree('/home/pyodide/fkgost');for(const [path,content] of Object.entries(mods))py.FS.writeFile('/home/pyodide/fkgost/'+path.split('/').pop(),content);
 py.runPython(`import json, io, zipfile
 from fkgost.autonomous import analyze, format_docx

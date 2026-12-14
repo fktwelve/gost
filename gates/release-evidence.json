@@ -1,0 +1,21 @@
+{
+  "core_sha256": "182f513952e35931847a1dcc1c6336300e9c507e9d999848fb64b921174a0a65",
+  "python_full_suite": "NOT RUN",
+  "docx_private_corpus": "NOT RUN",
+  "docx_repeat": "NOT RUN",
+  "docx_render": "NOT RUN",
+  "word_native": "NOT RUN",
+  "safari_browser": "NOT RUN",
+  "production_build": "NOT RUN",
+  "browser_engine": "NOT RUN",
+  "synthetic_matrix": "NOT RUN",
+  "synthetic_operations": 0,
+  "unique_inputs": 0,
+  "expected_unique_inputs": 30,
+  "pdf_enabled": true,
+  "pdf_full_acceptance": "NOT RUN",
+  "pages_sha256": "9f0cbf6078de3a6c02b3a4f6bc433ac8c16e176336dcaa6ba18503af0742aded",
+  "pdf_demo_browser": "NOT RUN",
+  "visual_review": "NOT RUN",
+  "android_chrome": "NOT RUN"
+}

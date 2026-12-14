@@ -48,7 +48,9 @@ class R5Regression(TestCase):
         result,_=process(self.source,'lo');p=Package(result);body=first(p.document.documentElement,W,'body')
         original=Package(self.source)
         self.assertEqual({k:v for k,v in original.parts.items() if '/media/' in k},{k:v for k,v in p.parts.items() if '/media/' in k})
-        self.assertEqual([nonempty_rows(t,True) for t in data_tables(original)],[nonempty_rows(t) for t in data_tables(p)])
+        # Native current entry point must preserve printed precision verbatim.
+        # The legacy helper's intentional rounding is checked separately above.
+        self.assertEqual([nonempty_rows(t) for t in data_tables(original)],[nonempty_rows(t) for t in data_tables(p)])
         tables,markers=mark_rows(body,p.document);groups,_=mark_layout(body,p.document)
         with LibreOffice() as office:pages=office.measure(p)
         self.assertLessEqual(pages.total,18)

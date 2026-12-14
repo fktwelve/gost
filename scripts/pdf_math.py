@@ -32,7 +32,16 @@ def top_slash(s):
         if c=='(':depth+=1
         elif c==')':depth-=1
         elif c=='/' and depth==0:hits.append(i)
-    return hits[0] if len(hits)==1 else None
+    if len(hits)!=1:return None
+    # A slash inside a radical or exponent is not necessarily a full-width
+    # fraction bar. In particular a+b/c != (a+b)/c and a/b*c != a/(b*c).
+    # Group only explicit factors; otherwise preserve the linear expression.
+    for side in (s[:hits[0]],s[hits[0]+1:]):
+        side=side.strip()
+        if not (re.fullmatch(r'[A-Za-zΑ-Ωα-ωА-Яа-яЁё0-9₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹]+',side)
+                or side.startswith('(') and group_end(side,0)==len(side)-1):
+            return None
+    return hits[0]
 
 def unwrap(s):
     s=s.strip()
@@ -64,7 +73,13 @@ def linear(s):
             out.append(el(tag,el('e',base),el(part,*items)));i=j;continue
         if c.isalpha() and c not in SUB and c not in SUP:
             j=i+1
-            while j<len(s) and s[j].isalpha() and s[j] not in SUB and s[j] not in SUP:j+=1
+            def alphabet(ch):
+                return ('latin' if re.fullmatch(r'[A-Za-z]',ch) else
+                        'greek' if re.fullmatch(r'[Α-Ωα-ω]',ch) else 'other')
+            # Keep mixed scripts as adjacent symbol runs. In πD² and ρv²
+            # the explicit exponent applies to D/v, not to the Greek factor.
+            while (j<len(s) and s[j].isalpha() and s[j] not in SUB and s[j] not in SUP
+                   and {alphabet(c),alphabet(s[j])}!={'latin','greek'}):j+=1
             out.append(run(s[i:j]));i=j;continue
         out.append(run(c));i+=1
     return out

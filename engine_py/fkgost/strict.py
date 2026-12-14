@@ -3,7 +3,7 @@ import re
 from .opc import W,M,WP,C,children,first
 from .word import ensure,remove,value,save,element
 from .fields import text_run,has_field
-from .analyze import text,find_cover,protected_front,paragraph_style
+from .analyze import text,visible_text,find_cover,protected_front,paragraph_style,bibliography_heading
 
 CAP=re.compile(r'^\s*(таблица|табл\.?|рисунок|рис\.?)\s*№?\s*((?:[А-ЯЁA-Z]\.|[IVXLCDM]+[-–.])?\d+)\s*(?:[.\-–—:/]\s*)?(.*)$',re.I)
 EQ=re.compile(r'^\s*(?:форм\.?\s*|№\s*)?[\[(]?\s*(\d{1,5})\s*[\])]?\.?\s*$',re.I)
@@ -15,6 +15,23 @@ def simple(n):
 def replace(n,s):
     for r in children(n,W,'r'):n.removeChild(r)
     n.appendChild(text_run(n,s))
+
+def replace_heading_label(n, label):
+    """Preserve boundary bookmarks and proofing markers; reject complex content."""
+    nodes=children(n); runs=[r for r in nodes if r.namespaceURI==W and r.localName=='r']
+    if not runs:return False
+    a,b=nodes.index(runs[0]),nodes.index(runs[-1])
+    for i,c in enumerate(nodes):
+        if c.namespaceURI!=W:return False
+        if c.localName=='r':
+            if any(x.namespaceURI!=W or x.localName not in {'rPr','t','tab'} for x in children(c)):return False
+        elif c.localName in {'pPr','proofErr'}:continue
+        elif c.localName in {'bookmarkStart','bookmarkEnd'} and (i<a or i>b):continue
+        else:return False
+    n.insertBefore(text_run(n,label),runs[0])
+    for r in runs:n.removeChild(r)
+    return True
+
 
 def empty(n):
     return n.localName=='p' and not text(n).strip() and not n.getElementsByTagNameNS(M,'oMath') and all(c.localName=='pPr' or (c.localName=='r' and all(x.localName in {'rPr','t','br','tab','lastRenderedPageBreak'} for x in children(c))) for c in children(n)) and not n.getElementsByTagNameNS(W,'sectPr')
@@ -39,9 +56,9 @@ def prepare(pkg):
         title_nodes=children(body)[:cover[0]+1]
         if title_nodes and title_nodes[0].localName=='p' and not protected_front(body):
             lines=title_nodes[:3]
-            first_text=text(lines[0]).strip()
-            if re.match(r'^мин(?:истерство|обрнауки)',first_text,re.I):
-                if simple(lines[0]):
+            first_text=" ".join(visible_text(lines[0]).split())
+            if (re.fullmatch(r'МИНИСТЕРСТВО\s+НАУКИ\s+И\s+ВЫСШЕГО\s+ОБРАЗОВАНИЯ(?:\s+(?:РОССИЙСКОЙ\s+ФЕДЕРАЦИИ|РФ))?',first_text,re.I) or re.match(r'^МИНИСТЕРСТВО\s+НАУКИ\s+И\s+ВЫСШЕГО\s+ОБРАЗОВАНИЯ\s+РОССИЙСКОЙ\s+ФЕДЕРАЦИИ\s+.*(?:университет|институт|академи|образовательное)',first_text,re.I)):
+                if simple(lines[0]) and (re.search(r"РОССИЙСКОЙ\s+ФЕДЕРАЦИИ|\bРФ\b", first_text,re.I) or (len(lines)>1 and re.fullmatch(r"\s*РОССИЙСКОЙ ФЕДЕРАЦИИ\s*",text(lines[1]),re.I))):
                     suffix=re.sub(r'^МИНИСТЕРСТВО\s+НАУКИ\s+И\s+ВЫСШЕГО\s+ОБРАЗОВАНИЯ\s*(?:РОССИЙСКОЙ\s+ФЕДЕРАЦИИ|РФ)?\s*','',first_text,flags=re.I)
                     # Do not discard university text joined to the ministry paragraph.
                     if suffix and re.search(r'университет|институт|академи|образовательное',suffix,re.I):
@@ -53,26 +70,10 @@ def prepare(pkg):
                         line=element(body,'p');line.appendChild(text_run(line,'РОССИЙСКОЙ ФЕДЕРАЦИИ'));body.insertBefore(line,lines[0].nextSibling)
                     changes.append('ministry_two_lines')
             elif re.search(r'университет|институт|академи|образовательное учреждение',first_text,re.I):
-                for label in ('МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ','РОССИЙСКОЙ ФЕДЕРАЦИИ'):
-                    line=element(body,'p');line.appendChild(text_run(line,label));body.insertBefore(line,lines[0]);front.add(line)
-                changes.append('ministry_two_lines')
-    # Existing manual TOC is useful evidence of heading roles, independent of decorative styling.
-    b=children(body); toc=next((i for i,n in enumerate(b) if n.localName=='p' and text(n).strip().casefold()=='содержание'),None)
-    if toc is not None:
-        labels=[]
-        for n in b[toc+1:]:
-            m=re.fullmatch(r'(.+?)[.\u2026\s]{3,}(\d+)',text(n).strip()) if n.localName=='p' else None
-            if not m:break
-            labels.append(m[1].strip())
-        norm=lambda x: ' '.join(re.sub(r'^\s*\d+(?:\.\d+)*[.)]?\s+','',x).casefold().rstrip('. ').split())
-        for label in labels:
-            h=HEAD.fullmatch(label)
-            if not h:continue
-            candidates=[n for n in b[toc+1+len(labels):] if n.localName=='p' and norm(text(n))==norm(label) and HEAD.fullmatch(text(n).strip())]
-            if len(candidates)>1:
-                same=[n for n in candidates if HEAD.fullmatch(text(n).strip())[1].strip()==h[1].strip()]
-                if len(same)==1:candidates=same
-            if len(candidates)==1:ensure(ensure(candidates[0],'pPr'),'outlineLvl',{'val':h[1].count('.')})
+                pkg.warnings.append('title_ministry_missing')
+                changes.append('title_ministry_missing')
+    # Manual TOC evidence is handled as a whole region in normalize_input.
+    # A partial match is not evidence that an arbitrary body paragraph is a heading.
     def sentence_case(label):
         if label.islower():return label[:1].upper()+label[1:]
         if not label.isupper():return label
@@ -82,7 +83,12 @@ def prepare(pkg):
         return out[:1].upper()+out[1:] if parts[0] not in acronyms else out
     for n in list(children(body,W,'p')):
         if n in front:continue
+        if re.fullmatch(r"(?:FK_)*TOC[1-9]",paragraph_style(n)):continue
         t=text(n).strip(); cap=CAP.fullmatch(t)
+        if bibliography_heading(visible_text(n)) and t != 'Список литературы':
+            if replace_heading_label(n,'Список литературы'):
+                t=text(n).strip();changes.append('bibliography_heading_canonicalized')
+            else:pkg.warnings.append('complex_bibliography_heading_preserved')
         if cap and simple(n):
             table=cap[1].casefold().startswith('табл'); before=adjacent(n,-1);after=adjacent(n,1)
             pred=lambda x: x is not None and x.localName=='tbl' if table else picture(x)
@@ -98,7 +104,15 @@ def prepare(pkg):
             if pred(good) or pred(bad):
                 label=('Таблица' if table else 'Рисунок')+' '+cap[2]
                 title=sentence_case(cap[3].strip());title=title[:1].upper()+title[1:]
-                replace(n,label+(' – '+title if title else ''))
+                # Preserve the original scientific indices and run boundaries.
+                # A caption with them must not be reconstructed from flat text.
+                if n.getElementsByTagNameNS(W,'vertAlign'):
+                    from .references import replace_range
+                    raw=text(n);match=CAP.fullmatch(raw)
+                    if not match or not replace_range(n,0,match.start(3),[text_run(n,label+(' – ' if match[3].strip() else ''))]):
+                        pkg.warnings.append('complex_caption_preserved');continue
+                else:
+                    replace(n,label+(' – '+title if title else ''))
                 target=good if pred(good) else bad
                 if target is not (after if table else before):
                     # If the caption was forced onto a separate page, that
@@ -118,7 +132,7 @@ def prepare(pkg):
             label=sentence_case(t)
             if role=='appendix':label=re.sub(r'([а-яa-z])$',lambda m:m[1].upper(),label) if ' ' in label else label
             if label!=t:replace(n,label);changes.append('heading_case_normalized')
-        if h and simple(n) and role in {'heading','candidate_heading'}:
+        if h and simple(n) and role == 'heading':
             label=sentence_case(h[2])
             canonical=h[1].strip()+'. '+label
             if canonical!=t:replace(n,canonical);changes.append('heading_canonicalized')
@@ -139,6 +153,46 @@ def prepare(pkg):
     save(pkg,pkg.main,doc);return changes
 
 
+def _inline_crop_shift(pkg,p):
+    # Only an isolated, known-size inline graphic may set the baseline of
+    # its existing neighbouring prose. Neither the name nor JSON suffices.
+    import json
+    from .opc import A,REL
+    marks=p.getElementsByTagNameNS(WP,'docPr')
+    if not 1<=len(marks)<=3 or any(m.getAttribute('name')!='PDF inline formula' for m in marks):return
+    if not text(p).strip() or any(n.namespaceURI!=W or n.localName not in ('pPr','r') for n in children(p)):return
+    shifts=set()
+    for run in children(p,W,'r'):
+        drawing=first(run,W,'drawing')
+        if not drawing:
+            if not first(run,W,'t') or any(n.namespaceURI!=W or n.localName not in ('rPr','t') for n in children(run)):return
+            rp=first(run,W,'rPr')
+            if not rp or len(children(rp,W,'position'))!=1:return
+            shifts.add(value(first(rp,W,'position')))
+            continue
+        if any(n.namespaceURI!=W or n.localName not in ('rPr','drawing') for n in children(run)):return
+        inline=first(drawing,WP,'inline')
+        if len(children(run,W,'drawing'))!=1 or not inline or children(drawing)!=[inline]:return
+        mark=first(inline,WP,'docPr');extent=first(inline,WP,'extent')
+        if not mark or not extent:return
+        blips=inline.getElementsByTagNameNS(A,'blip')
+        if len(blips)!=1 or blips[0].getAttributeNS(REL.rstrip('/'),'link'):return
+        target=pkg.rels.get(pkg.main,{}).get(blips[0].getAttributeNS(REL.rstrip('/'),'embed'))
+        if not target or target[0]!=REL+'image' or target[2] or target[1] not in pkg.parts:return
+        try:
+            meta=json.loads(mark.getAttribute('descr'))
+            x,y,u,v=meta['bbox'];base=meta['baseline']
+            if not all(type(a) in (float,int) and 0<=a<=20000 for a in (x,y,u,v,base)):return
+            if (not 6<=u-x<=40 or not 10<=v-y<=26 or not y+3<base<v or v-base>8 or
+                    abs(int(extent.getAttribute('cx'))-(u-x)*12700)>1 or
+                    abs(int(extent.getAttribute('cy'))-(v-y)*12700)>1):return
+            shift=round((v-base)*2)
+            if not 1<=shift<=16:return
+            shifts.add(str(shift))
+        except (TypeError,KeyError,ValueError,RecursionError):return
+    if len(shifts)==1:return shifts.pop()
+
+
 def visual_contract(pkg,profile):
     """Explicit formatting overrides inherited/direct decoration; keep mathematical indices."""
     from .styles import formatting,add_tab
@@ -156,18 +210,8 @@ def visual_contract(pkg,profile):
         if n in front or not empty(n):continue
         nxt=adjacent(n,1)
         if nxt is not None and nxt.localName=='p' and value(first(first(nxt,W,'pPr'),W,'pageBreakBefore'))=='1':body.removeChild(n)
-    # Notes are body content, not part of the generated contents page.
-    blocks=children(body)
-    for i, n in enumerate(blocks):
-        if n.localName!='p' or not re.match(r'^\s*Примечание:',text(n),re.I):continue
-        j=i-1
-        while j>=0 and empty(blocks[j]):j-=1
-        if j>=0 and re.search(r'TOC[1-9]$',paragraph_style(blocks[j])):
-            intro=next((x for x in blocks[i+1:] if x.localName=='p' and text(x).strip().casefold()=='введение'),None)
-            if intro is not None:
-                for k in range(j+1,i):body.removeChild(blocks[k])
-                body.insertBefore(n,intro.nextSibling)
-                ensure(ensure(n,'pPr'),'pageBreakBefore',{'val':0})
+    # Body notes keep their source position even when adjacent to an updated
+    # TOC. A visual layout rule must never move them across a body heading.
     in_people=False
     for block in children(body):
         if block in front:
@@ -212,8 +256,14 @@ def visual_contract(pkg,profile):
                 if math is not None:
                     for anchor in (math,math.nextSibling):
                         r=element(p,'r');r.appendChild(element(r,'tab'));p.insertBefore(r,anchor)
-            if not (cell or cap or cont or fig or eq or heading or toc or header) and not re.search(r'FKTitle|FKBlank',style):
+            if not (cell or cap or cont or fig or eq or heading or toc or header) and not re.search(r'FKTitle|FKBlank|FKBibliography',style):
                 remove(pp,'ind');ensure(pp,'ind',{'left':0,'right':0,'firstLine':profile['first_line_twips']});ensure(pp,'jc',{'val':'both'});ensure(pp,'spacing',{'before':0,'after':0,'line':360,'lineRule':'auto','beforeAutospacing':0,'afterAutospacing':0});ensure(pp,'pageBreakBefore',{'val':0})
+            if header or t.strip().casefold()=='содержание':
+                header=True;ensure(pp,'jc',{'val':'center'});remove(pp,'tabs');ensure(pp,'numPr');ensure(first(pp,W,'numPr'),'numId',{'val':0})
+            if bibliography_heading(visible_text(p)) and not cell and not toc:
+                ensure(ensure(pp,'numPr'),'numId',{'val':0})
+            if style.endswith('FKBibliography'):
+                remove(pp,'ind');ensure(pp,'ind',{'left':0,'right':0,'firstLine':profile['first_line_twips']})
             run_format(ensure(pp,'rPr'),heading or header)
             if not cell and not t.strip() and p.getElementsByTagNameNS(W,'sectPr') and not p.getElementsByTagNameNS(W,'drawing'):
                 # The required paragraph carrying a section break is not a blank line of text.
@@ -222,6 +272,7 @@ def visual_contract(pkg,profile):
             if empty(p) and style.endswith('FKBlank') and not cell:
                 ensure(pp,'spacing',{'before':0,'after':0,'line':120,'lineRule':'exact'})
                 ensure(pp,'keepNext',{'val':0})
+            shift=_inline_crop_shift(pkg,p) if not (cell or cap or cont or fig or eq or heading or toc or header) else None
             offset=0
             # Caption label only: previous pass already splits runs; detect prefix length.
             prefix=re.match(r'^\s*(?:Таблица|Рисунок|Продолжение таблицы)\s+(?:[А-ЯЁA-Z]\.)?\d+',t,re.I)
@@ -234,6 +285,7 @@ def visual_contract(pkg,profile):
                 if inside:continue
                 content=text(run); bold=heading or header or bool((cap or cont) and prefix and offset<=prefix.end() and offset+len(content)<=prefix.end());offset+=len(content)
                 run_format(ensure(run,'rPr'),bold)
+                if shift and content:ensure(ensure(run,'rPr'),'position',{'val':shift})
         if block.localName=='tbl':
             for cell in block.getElementsByTagNameNS(W,'tc'):
                 ps=children(cell,W,'p')

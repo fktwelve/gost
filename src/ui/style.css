@@ -378,3 +378,60 @@ footer {
 /* Keep the existing light workspace independent of OS appearance. */
 html, body, #root { background-color: var(--canvas); color: var(--text); }
 body, #root { min-height: 100vh; min-height: 100dvh; }
+
+/* Only the opt-in PDF demo renders these controls. */
+.mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.mode-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  background: #e7edf5;
+  border-radius: 15px;
+}
+.mode-tabs button {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  padding: 9px 18px;
+  min-height: 44px;
+  min-width: 108px;
+  border-radius: 11px;
+  font-size: 15px;
+  font-weight: 650;
+}
+.mode-tabs button:hover { color: var(--blue-hover); }
+.mode-tabs button[aria-selected="true"] {
+  background: var(--surface);
+  color: var(--blue);
+  box-shadow: 0 1px 3px #162b4624;
+}
+.mode-bar .privacy { margin-inline: 5px; }
+.mode-bar .privacy span { background: var(--green); }
+.demo-link { color: var(--blue); text-underline-offset: 3px; }
+.demo-label {
+  display: inline-block;
+  vertical-align: middle;
+  border-radius: 6px;
+  padding: 4px 8px;
+  margin-left: 4px;
+  font-size: 12px;
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: 0;
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+@media (max-width: 750px) {
+  .mode-bar { margin-bottom: 14px; gap: 10px; }
+  .mode-tabs { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); }
+  .mode-tabs button { font-size: 14px; min-width: 0; padding: 9px 4px; }
+  .mode-bar .privacy { font-size: 12px; }
+}

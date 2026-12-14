@@ -2,7 +2,7 @@
 from datetime import date
 import re
 
-from .analyze import CITY, find_cover, text, protected_front
+from .analyze import CITY, BLANK_COVER_YEAR, find_cover, text, visible_text, paragraph_style, protected_front, suspected_cover
 from .fields import append_field, has_field, text_run
 from .opc import REL, W, PackageError, children, first
 from .styles import assign
@@ -21,6 +21,57 @@ def has_generated_cover(body, ids):
         return False
     style = first(first(paragraphs[0], W, "pPr"), W, "pStyle") if first(paragraphs[0], W, "pPr") else None
     return value(style) == ids["FKTitleUniversity"] or text(paragraphs[0]) == MINISTRY
+
+
+def blank_title_rows():
+    u="FKTitleUniversity"; b=("FKTitleBlank","")
+    return ((u,"МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ"),(u,"РОССИЙСКОЙ ФЕДЕРАЦИИ"),
+        (u,UNIVERSITY),b,("FKTitleMain","Факультет: [название факультета]"),
+        ("FKTitleMain","Кафедра: [название кафедры]"),("FKTitleMain","Дисциплина: [название дисциплины]"),
+        b,("FKTitleWork","[Вид и номер работы]"),("FKTitleTopic","[Тема работы]"),
+        ("FKTitleMain","Вариант: [номер варианта]"),
+        b,("FKTitlePerson","Выполнил:"),("FKTitlePerson","Группа: [номер группы]"),
+        ("FKTitlePerson","[ФИО студента]"),("FKTitlePerson","Проверил:"),
+        ("FKTitlePerson","[Должность и учёная степень]"),
+        ("FKTitlePerson","[ФИО проверяющего]"),b,("FKTitleCity",BLANK_COVER_YEAR))
+
+
+def blank_title_prefix(body):
+    """Exact editable template, not a bypass for arbitrary added cover text."""
+    prefix=children(body)[:len(blank_title_rows())]
+    if len(prefix)!=len(blank_title_rows()):return None
+    blocked=('drawing','object','ins','del','sectPr','fldChar','fldSimple','hyperlink','sdt','footnoteReference')
+    for n,(style,content) in zip(prefix,blank_title_rows()):
+        if (n.namespaceURI!=W or n.localName!='p' or not paragraph_style(n).endswith(style)
+            or visible_text(n).strip()!=content or any(n.getElementsByTagNameNS(W,k) for k in blocked)):
+            return None
+    return len(prefix)-1
+
+
+def add_blank_title(package,ids):
+    body=first(package.document.documentElement,W,"body")
+    if find_cover(body) or protected_front(body) or has_generated_cover(body,ids):
+        return True
+    if suspected_cover(body):
+        package.warnings.append("source_cover_ambiguous")
+        return False
+    _insert_title_rows(body,ids,blank_title_rows())
+    package.warnings.append("blank_title_template_added")
+    return True
+
+
+def _insert_title_rows(body,ids,rows):
+    anchor=body.firstChild
+    following=next(iter(children(body)),None)
+    for style,content in rows:
+        para=element(body,"p")
+        body.insertBefore(para,anchor)
+        assign(para,ids[style])
+        if content:para.appendChild(text_run(para,content))
+    if following is None or following.localName!="p":
+        following=element(body,"p")
+        body.insertBefore(following,next((n for n in children(body) if n.localName!="p"),None))
+    ensure(ensure(following,"pPr"),"pageBreakBefore",{"val":1})
 
 
 def add_title(package, ids, data):
@@ -62,18 +113,7 @@ def add_title(package, ids, data):
     rows = [*university, blank, *(("FKTitleWork" if index == 4 else "FKTitleMain", item)
                                    for index, item in enumerate(main)), *[blank] * 3,
             *(("FKTitlePerson", item) for item in people), *[blank] * 3, ("FKTitleCity", "Москва, " + year)]
-    anchor = body.firstChild
-    following = next(iter(children(body)), None)
-    for style, content in rows:
-        para = element(body, "p")
-        body.insertBefore(para, anchor)
-        assign(para, ids[style])
-        if content:
-            para.appendChild(text_run(para, content))
-    if following is None or following.localName != "p":
-        following = element(body, "p")
-        body.insertBefore(following, next((node for node in children(body) if node.localName != "p"), None))
-    ensure(ensure(following, "pPr"), "pageBreakBefore", {"val": 1})
+    _insert_title_rows(body,ids,rows)
     return True
 
 
@@ -162,7 +202,9 @@ def update_title_year(package, year):
         package.warnings.append("existing_cover_preserved")
         return None
     content = text(node)
-    start, end = CITY.fullmatch(content).span(1)
+    matched=CITY.fullmatch(content)
+    if not matched:return None
+    start,end=matched.span(1)
     replace_range(node, start, end, [text_run(node, year)])
     return node, start, end
 

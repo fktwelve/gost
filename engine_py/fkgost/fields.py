@@ -5,10 +5,41 @@ from .opc import W
 from .word import XML, attr, element, ensure
 
 
+def instruction_groups(node):
+    """Read complex field codes as a whole, preserving original XML nodes.
+
+    Word may split a single command across multiple instrText runs. Only
+    join fragments inside the same explicit begin/separate/end field; legacy
+    bare instrText is kept separate. Never join nested or adjacent commands.
+    """
+    groups, stack = [], []
+    for item in node.getElementsByTagNameNS(W, '*'):
+        if item.localName == 'fldChar':
+            kind = item.getAttributeNS(W, 'fldCharType')
+            if kind == 'begin':
+                stack.append([[], False])
+            elif kind in ('separate', 'end') and stack:
+                parts, emitted = stack[-1]
+                if not emitted and parts:
+                    groups.append(tuple(parts))
+                stack[-1][1] = True
+                if kind == 'end':
+                    stack.pop()
+        elif item.localName == 'instrText':
+            if stack and not stack[-1][1]:
+                stack[-1][0].append(item)
+            else:
+                groups.append((item,))
+    # Unclosed fields are not evidence for joining an instruction.
+    for parts, emitted in stack:
+        if not emitted:
+            groups.extend((item,) for item in parts)
+    return [("".join(c.data for item in group for c in item.childNodes
+                     if c.nodeType == c.TEXT_NODE), group) for group in groups]
+
+
 def field_instructions(node):
-    full = node.getElementsByTagNameNS(W, "instrText")
-    parts = ["".join(child.data for child in item.childNodes if child.nodeType == child.TEXT_NODE)
-             for item in full]
+    parts = [code for code, _ in instruction_groups(node)]
     parts.extend(item.getAttributeNS(W, "instr") for item in node.getElementsByTagNameNS(W, "fldSimple"))
     return parts
 

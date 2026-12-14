@@ -9,12 +9,13 @@ def prop(name,value):
     p=PropertyValue(); p.Name=name; p.Value=value; return p
 
 def main():
-    path, pipe = sys.argv[1:3]
+    path, connection = sys.argv[1:3]
+    if "," not in connection: connection = "pipe,name=" + connection
     ctx=uno.getComponentContext()
     resolver=ctx.ServiceManager.createInstanceWithContext('com.sun.star.bridge.UnoUrlResolver',ctx)
     for _ in range(120):
         try:
-            remote=resolver.resolve('uno:pipe,name='+pipe+';urp;StarOffice.ComponentContext'); break
+            remote=resolver.resolve('uno:'+connection+';urp;StarOffice.ComponentContext'); break
         except NoConnectException: time.sleep(.1)
     else: raise RuntimeError('LibreOffice UNO unavailable')
     desktop=remote.ServiceManager.createInstanceWithContext('com.sun.star.frame.Desktop',remote)

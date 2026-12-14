@@ -4,6 +4,8 @@ export type Block = {
   level: number | null;
   confidence: number;
   preview: string;
+  evidence?: string[];
+  review_required?: boolean;
 };
 
 export type Entry = {
@@ -21,14 +23,13 @@ export type Analysis = {
   warnings: string[];
   bibliography: Entry[];
   source_digest: string;
+  cover_state: "present" | "uncertain" | "absent";
   existing_cover: { city_line: string; preview: string[]; last_block: number } | null;
 };
 
 export type FormatOptions = {
   source_digest?: string;
   overrides?: Record<string, { kind: string; level: number }>;
-  title?: Record<string, string>;
-  title_year?: string;
   bibliography_approvals?: Record<string, Record<string, string>>;
   tables?: boolean;
   drawings?: boolean;
@@ -43,6 +44,7 @@ export type ExportInfo = {
   warnings: string[];
   field_update_state: 'pending_word' | 'estimated';
   has_toc: boolean;
+  independent_acceptance?: { status: 'PASS' | 'REVIEW' | 'FAIL'; issues: { code: string; severity: string }[]; rendered_layout: 'UNVERIFIED' };
 };
 
 export type Request = {

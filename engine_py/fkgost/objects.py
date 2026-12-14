@@ -156,7 +156,8 @@ def _in_cell_properties(node, cell):
 
 def format_table(table, width, ids, profile=None):
     profile = profile or {"font_half_points": 28}
-    trim_invisible_right_grid(table)
+    if not profile.get("preserve_table_grid", False):
+        trim_invisible_right_grid(table)
     grid = first(table, W, "tblGrid")
     columns = children(grid, W, "gridCol") if grid else []
     widths = [positive(value(column, "w")) for column in columns]
@@ -231,8 +232,16 @@ def format_table(table, width, ids, profile=None):
         ensure(ensure(first_row, "trPr"), "tblHeader", {"val": 1})
     for row in children(table, W, "tr"):
         ensure(ensure(row, "trPr"), "cantSplit", {"val": 1})
-        # Imported exact/minimum heights frequently waste space. Content sets row height.
-        remove(first(row, W, "trPr"), "trHeight", "tblCellSpacing")
+        # Content normally sets the row height. For vertical text Writer can
+        # collapse the whole row. Retain only a bounded explicit minimum.
+        props = first(row, W, "trPr")
+        heights = children(props, W, "trHeight")
+        if not (len(heights) == 1 and value(heights[0], "hRule") == "atLeast"
+                and 0 < (positive(value(heights[0])) or 0) <= 6000
+                and any(value(first(first(cell, W, "tcPr"), W, "textDirection")) in ("btLr", "tbRl")
+                        and text(cell).strip() for cell in children(row, W, "tc"))):
+            remove(props, "trHeight")
+        remove(props, "tblCellSpacing")
     for row, cell, start, end in cells:
         props = ensure(cell, "tcPr")
         ensure(props, "tcW", {"type": "dxa", "w": sum(sizes[start:end])})
@@ -324,7 +333,7 @@ def set_size(node, width, height):
     node.setAttribute("cy", str(height))
 
 
-def format_drawing(package, inline, width, max_height=None):
+def format_drawing(package, inline, width, max_height=None, allow_picture_enlarge=True):
     extent = first(inline, WP, "extent")
     size = extent_size(extent)
     if not size:
@@ -340,7 +349,9 @@ def format_drawing(package, inline, width, max_height=None):
             return False
     elif len(pictures) == 1:
         # Small images remain small. A tall image must still shrink, even if it is narrow.
-        if size[0] < width * 0.8:
+        if not allow_picture_enlarge:
+            width = min(width, size[0])
+        elif size[0] < width * 0.8:
             width = size[0]
         shape = first(pictures[0], PIC, "spPr")
         transform = first(shape, A, "xfrm") if shape is not None else None
@@ -356,7 +367,7 @@ def format_drawing(package, inline, width, max_height=None):
     return True
 
 
-def apply_objects(package, profile, ids, enabled=None):
+def apply_objects(package, profile, ids, enabled=None, *, managed_figures=()):
     enabled = enabled if enabled is not None else {"tables", "drawings"}
     body = first(package.document.documentElement, W, "body")
     blocks = children(body)
@@ -405,7 +416,7 @@ def apply_objects(package, profile, ids, enabled=None):
                 if inline is None and anchor is not None and len(anchor.getElementsByTagNameNS(PIC, "pic")) == 1:
                     inline = anchor
                 emu = profile["object_width_emu"] if width == profile["object_width_twips"] else width * 635
-                if inline is None or not format_drawing(package, inline, emu, max_height):
+                if inline is None or not format_drawing(package, inline, emu, max_height, allow_picture_enlarge=block not in managed_figures):
                     package.warnings.append("unsupported_drawing_preserved")
     save(package, package.main, package.document)
 
@@ -705,7 +716,73 @@ def add_missing_chart_captions(package, ids, plan, renumber=True):
     return added
 
 
-def add_missing_table_captions(package, ids, plan, renumber=True):
+def comparison_table_titles(nodes, blocks, overrides):
+    """Freeze source evidence before styles manufacture repeating table headers.
+
+    A bold title alone is not evidence. Require both named subjects of an
+    explicit comparison, in order, as separate columns in a real header.
+    Never copy names from cells, replace words, or consume a heading.
+    """
+    from .references import plain_paragraph
+
+    def genitive(noun):
+        # A few unambiguous forms only. Never accept arbitrary common stems.
+        if noun.endswith('ость'):
+            return noun[:-1] + 'и'
+        if noun.endswith('ие'):
+            return noun[:-1] + 'я'
+        if re.fullmatch(r'[а-яё]{3,}[бвгджзклмнпрстфхцчшщ]', noun):
+            return noun + 'а'
+        return None
+
+    matches = {}
+    for i, table in enumerate(nodes):
+        if not i or (table.namespaceURI, table.localName) != (W, 'tbl'):
+            continue
+        label = nodes[i - 1]
+        if ((label.namespaceURI, label.localName) != (W, 'p') or blocks[i]['kind'] != 'table'
+                or blocks[i - 1]['kind'] not in {'paragraph', 'table_label'}
+                or str(i - 1) in overrides or not plain_paragraph(label)):
+            continue
+        title = text(label)
+        hit = re.fullmatch(r'(сравнение|сопоставление|отличия|различия) ([а-яё]+) (от|и) ([а-яё]+):',
+                           title.casefold())
+        if not hit or (hit[3] == 'от') != (hit[1] == 'отличия') or hit[2] == hit[4]:
+            continue
+        if any(label.getElementsByTagNameNS(W, tag) for tag in
+               ('sectPr', 'pageBreakBefore', 'numPr', 'outlineLvl', 'vertAlign', 'vanish', 'strike')):
+            continue
+        words = [r for r in children(label, W, 'r') if text(r).strip(' :')]
+        bold = [first(first(r, W, 'rPr'), W, 'b') for r in words]
+        if not bold or any(b is None or value(b) not in ('', '1', 'true', 'on') for b in bold):
+            continue
+        grid = first(table, W, 'tblGrid')
+        if grid is None or len(children(grid, W, 'gridCol')) != 3:
+            continue
+        rows = children(table, W, 'tr')
+        if len(rows) < 3 or any(table.getElementsByTagNameNS(W, tag) for tag in
+                                ('tblCaption', 'tblDescription', 'tbl', 'gridBefore', 'gridAfter',
+                                 'gridSpan', 'hMerge', 'vMerge', 'bidiVisual')):
+            continue
+        header = first(first(rows[0], W, 'trPr'), W, 'tblHeader')
+        if header is None or value(header) not in ('', '1', 'true', 'on'):
+            continue
+        cells = children(rows[0], W, 'tc')
+        if len(cells) != 3 or any(len(children(r, W, 'tc')) != 3 for r in rows):
+            continue
+        if any(len(children(c, W, 'p')) != 1 or not plain_paragraph(first(c, W, 'p')) for c in cells):
+            continue
+        if any(rows[0].getElementsByTagNameNS(W, tag) for tag in ('vanish', 'strike', 'vertAlign', 'sdt')):
+            continue
+        columns = [text(c).strip().casefold() for c in cells]
+        if (not columns[0] or len(set(columns)) != 3
+                or [genitive(c) for c in columns[1:]] != [hit[2], hit[4]]):
+            continue
+        matches[table] = (label, title)
+    return matches
+
+
+def add_missing_table_captions(package, ids, plan, renumber=True, *, source_titles=None, placeholders=False):
     """Caption each formatted top-level data table; do not guess a scientific title.
 
     If the entire numbering/reference map is unambiguous, allocate a temporary
@@ -738,31 +815,36 @@ def add_missing_table_captions(package, ids, plan, renumber=True):
         if prev is not None and prev.localName == 'p' and re.match(r'^\s*(?:\d+\.\s+)?(?:Таблица|Продолжение таблицы)\s+(?:[IVXLCDM]+[-–.]|[А-ЯЁA-Z]\.)?\d+', text(prev), re.I):
             continue
         number += 1
-        p = element(body, 'p')
-        body.insertBefore(p, table)
+        original = (source_titles or {}).get(table)
+        reuse = original is not None and original[0] is prev and text(prev) == original[1]
+        if reuse:
+            p = prev
+        else:
+            p = element(body, 'p')
+            body.insertBefore(p, table)
         pp = assign(p, ids['FKTableCaption'], keep_list=False, preserve_breaks=False)
         ensure(pp, 'keepNext', {'val': 1})
         ensure(pp, 'ind', {'left': 0, 'right': 0, 'firstLine': 0})
         ensure(pp, 'jc', {'val': 'left'})
         label = f'Таблица {number}'
-        # Generic label only: the document did not supply a scientific title.
-        title = 'Расчётные данные' if any(NUMBER.fullmatch(text(c).strip()) for c in table.getElementsByTagNameNS(W, 'tc')) else 'Данные'
-        heading = prev
-        while heading is not None:
-            if heading.nodeType == heading.ELEMENT_NODE and heading.localName == 'p' and value(first(first(heading, W, 'pPr'), W, 'outlineLvl')) in {str(n) for n in range(9)}:
-                match = re.match(r'^Определение\s+(.+)$', text(heading).strip(), re.I)
-                if match and title == 'Расчётные данные' and len(match[1]) < 130:
-                    title = 'Результаты расчёта ' + match[1]
-                break
-            heading = heading.previousSibling
-        if safe:
-            p.appendChild(text_run(p, label + ' – ' + title))
-            targets.append(Target(p, 'table', str(number), len('Таблица '), len(label), '', 0))
+        if reuse:
+            # Add only the canonical prefix. The author's runs, including
+            # terminal punctuation, stay in the same source paragraph.
+            p.insertBefore(text_run(p, label + ' – '), first(p, W, 'r'))
         else:
-            p.appendChild(text_run(p, label, ids['FKCaptionLabel']))
-            p.appendChild(text_run(p, ' – ' + title))
+            title = 'Расчётные данные' if any(NUMBER.fullmatch(text(c).strip()) for c in table.getElementsByTagNameNS(W, 'tc')) else 'Данные'
+            if placeholders:
+                title='[Название таблицы]'
+            if safe:
+                p.appendChild(text_run(p, label + ' – ' + title))
+            else:
+                p.appendChild(text_run(p, label, ids['FKCaptionLabel']))
+                p.appendChild(text_run(p, ' – ' + title))
+            if not placeholders:
+                package.warnings.append('table_caption_generated_review_title')
+        if safe:
+            targets.append(Target(p, 'table', str(number), len('Таблица '), len(label), '', 0))
         added[p] = text(p)
-        package.warnings.append('table_caption_generated_review_title')
     if added:
         # Only retain the old warning if a table still lacks a caption.
         remaining = []
