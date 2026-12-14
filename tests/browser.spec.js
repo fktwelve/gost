@@ -36,7 +36,7 @@ test('format and download locally with CPython parity', async ({ page }, info) =
   const resultPromise = page.waitForEvent('download');
   await link.click();
   const result = await resultPromise;
-  expect(result.suggestedFilename()).toBe('synthetic_fkgost-full-14.docx');
+  expect(result.suggestedFilename()).toBe('synthetic_fkgost-full16-next.docx');
   await result.saveAs(output);
   execFileSync('python3', ['-m', 'scripts.process', input, expected, '--backend', 'estimate']);
   execFileSync('python3', ['-m', 'tests.synthetic', '--semantic', output, expected]);
@@ -53,15 +53,18 @@ test('reject invalid DOCX, cancel a job and retry successfully', async ({ page }
   });
   await expect(page.getByRole('status')).toContainText('Не удалось прочитать ZIP-пакет DOCX', { timeout: 20_000 });
   await page.getByRole('button', { name: 'Убрать' }).click();
-  let pending;
-  await page.route('**/runtime-0.27.0/pyodide.mjs', route => {
-    pending = route;
-  }, { times: 1 });
+  const runtime = '**/runtime-0.27.0/pyodide.mjs';
+  let intercepted;
+  const waitForColdRuntime = new Promise(resolve => { intercepted = resolve; });
+  const holdRuntime = route => { intercepted(route); };
+  await page.route(runtime, holdRuntime, { times: 1 });
   await page.getByLabel('Исходный документ').setInputFiles(input);
+  const pending = await waitForColdRuntime;
   const cancel = page.getByRole('button', { name: 'Отменить' });
   await expect(cancel).toBeVisible();
   await cancel.click();
-  await pending?.abort().catch(() => undefined);
+  await page.unroute(runtime, holdRuntime);
+  await pending.abort().catch(() => undefined);
   await page.getByRole('button', { name: 'Повторить анализ' }).click();
   await expect(page.getByRole('button', { name: 'Оформить документ' })).toBeEnabled({ timeout: 20_000 });
 });

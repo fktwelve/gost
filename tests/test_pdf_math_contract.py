@@ -13,3 +13,10 @@ class PDFMathContract(unittest.TestCase):
     def test_unicode_sup_sub(self):
         n=reconstruct([(0,0,100,15,'p₁ = Dф²')],[]);self.assertIsNotNone(n)
         self.assertEqual(len(list(n.iter(qn('m:sSub')))),1);self.assertEqual(len(list(n.iter(qn('m:sSup')))),1)
+    def test_adjacent_greek_factor_is_not_in_latin_power(self):
+        for text,expected in [('A = πD² / 4','D'),('Δp = ρv² / 2','v')]:
+            with self.subTest(text=text):
+                n=reconstruct([(0,0,100,15,text)],[])
+                power=next(n.iter(qn('m:sSup')))
+                self.assertEqual(''.join(power.find(qn('m:e')).itertext()),expected)
+                self.assertEqual(''.join(power.find(qn('m:sup')).itertext()),'2')
