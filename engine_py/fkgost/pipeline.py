@@ -11,7 +11,7 @@ from .opc import W, Package, PackageError, children, first
 from .references import apply_references, map_references, number_display_equations, plain_paragraph, public_links
 from .styles import apply_styles
 from .title import add_title, add_blank_title, find_cover, format_existing_cover, normalize_institution, pagination, update_title_year
-from .toc import add_toc, request_update, compact_layout_gaps, normalize_toc_runs
+from .toc import add_toc, request_update, compact_layout_gaps, normalize_toc_runs, plain_native_toc_plan
 
 
 def analyze(source, profile=None):
@@ -76,6 +76,7 @@ def format_docx(source, profile, options=None, recognition=None, package=None, *
             marker.parentNode.removeChild(marker)
     body = first(package.document.documentElement, W, "body")
     nodes = children(body)
+    native_cache = plain_native_toc_plan(package, body) if options.get("toc", True) else ()
     paragraphs = list(package.document.getElementsByTagNameNS(W, "p"))
     expected = {node: text(node) for node in paragraphs}
     analysis = recognition if recognition is not None else analyze_package(package)
@@ -164,7 +165,7 @@ def format_docx(source, profile, options=None, recognition=None, package=None, *
         if type(depth) is not int or depth not in {2, 3}:
             raise PackageError("Допустимая глубина содержания: 2 или 3 уровня.")
         header_changes = {}
-        rebuilt_toc = add_toc(package, ids, depth, header_changes=header_changes)
+        rebuilt_toc = add_toc(package, ids, depth, header_changes=header_changes, native_cache=native_cache)
         expected.update(header_changes)
     else:
         request_update(package)

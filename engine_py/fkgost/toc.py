@@ -160,7 +160,114 @@ def _single_page_break(node, ids):
             and value(payload[0], "type") == "page")
 
 
-def add_toc(package, ids, depth, header_changes=None):
+def plain_native_toc_plan(package, body):
+    """Prove an inline, one-level native TOC cache has a unique exact target per row."""
+    from .analyze import bibliography_heading
+    from .fields import instruction_groups
+    blocks = children(body)
+    instructions = [(code, tags) for code, tags in instruction_groups(package.document)
+                    if re.match(r"^\s*TOC\b", code, re.I)]
+    if len(instructions) != 1:
+        return ()
+    code, tags = instructions[0]
+    # Do not reinterpret custom field switches, suppression, held fields or ranges.
+    if not re.fullmatch(r'\s*TOC\s+\\o\s+"1-1"\s+\\h\s+\\z\s+\\u\s*', code, re.I):
+        return ()
+    head = tags[0].parentNode.parentNode
+    if head not in blocks or paragraph_style(head) != "TOC1":
+        return ()
+    offset = blocks.index(head)
+    prior = offset - 1
+    while prior >= 0 and compact_blank(blocks[prior]):
+        prior -= 1
+    if prior < 0 or not safe_toc_header(blocks[prior]):
+        return ()
+    end = offset
+    while end < len(blocks) and paragraph_style(blocks[end]) == "TOC1":
+        end += 1
+    if not 2 <= end - offset <= 200 or any(paragraph_style(n) == "TOC1" for n in blocks[end:]):
+        return ()
+    if any(n.getElementsByTagNameNS(W, "fldSimple") and has_field(n, "TOC")
+           for n in blocks if n is not head):
+        return ()
+    plan = []
+    for i, row in enumerate(blocks[offset:end]):
+        if (row.namespaceURI, row.localName) != (W, "p") or row.getElementsByTagNameNS(W, "sectPr"):
+            return ()
+        if any(n.namespaceURI != W or n.localName not in {"pPr", "r"} for n in children(row)):
+            return ()
+        runs = children(row, W, "r")
+        spans = [[n for n in children(r) if (n.namespaceURI, n.localName) != (W, "rPr")] for r in runs]
+        before = ["fldChar"] + ["instrText"] * len(tags) + ["fldChar"] if i == 0 else []
+        after = ["fldChar"] if i == end - offset - 1 else []
+        expected = [[s] for s in before] + [["t", "tab", "t"]] + [[s] for s in after]
+        if [[n.localName for n in span] for span in spans] != expected or any(n.namespaceURI != W for span in spans for n in span):
+            return ()
+        if i == 0 and ([value(spans[0][0], "fldCharType"), value(spans[len(before)-1][0], "fldCharType")] != ["begin", "separate"]
+                       or tuple(span[0] for span in spans[1:len(before)-1]) != tags or
+                       value(spans[0][0], "fldLock") not in {"", "0", "false", "off"}):
+            return ()
+        if after and value(spans[-1][0], "fldCharType") != "end":
+            return ()
+        label, _, page = spans[len(before)]
+        # analyzer text() walks descendant runs; w:t itself has only text content.
+        label_text = "".join(n.data for n in label.childNodes if n.nodeType == n.TEXT_NODE)
+        page_text = "".join(n.data for n in page.childNodes if n.nodeType == n.TEXT_NODE)
+        if not label_text.strip() or not re.fullmatch(r"[1-9][0-9]{0,3}", page_text):
+            return ()
+        plan.append((row, runs[len(before)], label_text, page_text))
+    roles = named_roles(package)
+    if roles.get("Heading1") != 1:
+        return ()
+    targets = [n for n in body.getElementsByTagNameNS(W, "p")
+               if roles.get(paragraph_style(n)) == 1 or value(first(first(n, W, "pPr"), W, "outlineLvl")) == "0"]
+    if len(targets) != len(plan) or any(n not in blocks[end:] or paragraph_style(n) != "Heading1" for n in targets):
+        return ()
+    def key(label):
+        return "Список литературы" if bibliography_heading(label) else " ".join(label.split())
+    labels = [key(p[2]) for p in plan]
+    if len(set(labels)) != len(labels) or labels != [key(text(n)) for n in targets]:
+        return ()
+    return tuple((*item, target) for item, target in zip(plan, targets))
+
+
+def revive_plain_native_cache(package, body, plan):
+    """Modify only proved result runs; retain the outer field's exact instruction."""
+    from .analyze import bibliography_heading
+    roles = named_roles(package)
+    if not plan or any(row.parentNode is not body or run.parentNode is not row or
+                       target.parentNode is not body or roles.get(paragraph_style(target)) != 1
+                       for row, run, _, _, target in plan):
+        return False
+    bookmarks = package.document.getElementsByTagNameNS(W, "bookmarkStart")
+    names = {value(item, "name").casefold() for item in bookmarks}
+    used = [int(value(item, "id")) for tag in ("bookmarkStart", "bookmarkEnd")
+            for item in package.document.getElementsByTagNameNS(W, tag) if value(item, "id").isdigit()]
+    index = max(used, default=-1) + 1
+    for row, run, label, page, target in plan:
+        while f"fk_toc_{index}" in names:
+            index += 1
+        name = f"fk_toc_{index}"
+        before = next((n for n in children(target) if n.localName != "pPr"), None)
+        target.insertBefore(element(target, "bookmarkStart", {"id": index, "name": name}), before)
+        target.appendChild(element(target, "bookmarkEnd", {"id": index}))
+        link = element(row, "hyperlink", {"anchor": name, "history": 1})
+        rendered = "Список литературы" if bibliography_heading(label) and text(target).strip() == "Список литературы" else label
+        label_run = text_run(link, rendered)
+        props = first(run, W, "rPr")
+        if props is not None:
+            label_run.insertBefore(props.cloneNode(True), label_run.firstChild)
+        link.appendChild(label_run)
+        row.insertBefore(link, run)
+        row.insertBefore(tab_run(row), run)
+        for segment in field_runs(row, f"PAGEREF {name} \\h", page):
+            row.insertBefore(segment, run)
+        row.removeChild(run)
+        index += 1
+    return True
+
+
+def add_toc(package, ids, depth, header_changes=None, native_cache=()):
     doc = package.document
     body = first(doc.documentElement, W, "body")
     blocks = children(body)
@@ -175,9 +282,10 @@ def add_toc(package, ids, depth, header_changes=None):
             if safe_toc_header(header):
                 format_toc_header(header, ids, cover or front or _footer_cover_break(package, blocks, header))
                 if header_changes is not None: header_changes[header] = "Содержание"
+        rebuilt = revive_plain_native_cache(package, body, native_cache)
         normalize_toc_runs(package, ids)
         request_update(package)
-        return
+        return rebuilt
     if existing and old is None:
         for header in existing:
             if safe_toc_header(header):
