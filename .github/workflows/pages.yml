@@ -149,7 +149,7 @@ jobs:
   review_docx_safari:
     name: Safari real macOS review (DOCX-only; never deploys)
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'
-    runs-on: macos-26
+    runs-on: macos-15
     concurrency:
       group: fkgost-docx-safari-${{ github.head_ref }}
       cancel-in-progress: true

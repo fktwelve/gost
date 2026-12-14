@@ -47,7 +47,10 @@ if(!protocol){
  // Real fresh emulator only; dismiss optional account prompts using stock UI.
  // Do not change Chrome flags, permissions, or consent to terms.
  try { execFileSync('python3',['scripts/android-documents-picker.py','--chrome-first-run'],{stdio:'inherit',timeout:120_000}); } catch(e) { console.log('Optional first-run dismissals unavailable:',e.message); }
- console.log(launch());
+ // The first-run flow can already have opened our tab. A second VIEW may
+ // create a duplicate and leave Playwright controlling a background page.
+ for(let i=0;i<8&&!protocol;i++){protocol=await tryProtocol();if(!protocol)await sleep(500);}
+ if(!protocol)console.log(launch());
 }
 for (let i=0;i<55&&!protocol;i++) {protocol=await tryProtocol();if(!protocol)await sleep(800);}
 if(!protocol){
@@ -60,8 +63,13 @@ const browser=await chromium.connectOverCDP(cdp,{noDefaults:true,isLocal:false,t
 try{
  const [context]=browser.contexts();
  assert.ok(context,'Expected genuine Chrome app context');
- const page=context.pages().find(p=>p.url().startsWith(app))??context.pages().at(-1);
+ const visibility=async p=>p.evaluate(()=>document.visibilityState).catch(()=>'detached');
+ const tabs=await Promise.all(context.pages().map(async p=>({p,visible:await visibility(p),candidate:p.url().startsWith(app)})));
+ console.log('Android tab states',tabs.map(({visible,candidate})=>({visible,candidate})));
+ const page=tabs.find(t=>t.candidate&&t.visible==='visible')?.p??tabs.find(t=>t.visible==='visible')?.p??tabs.at(-1)?.p;
  assert.ok(page,'No native Chrome tab. First-run UI may be blocking the test.');
+ if(await visibility(page)!=='visible')await page.bringToFront();
+ await page.waitForFunction(()=>document.visibilityState==='visible',null,{polling:200,timeout:15_000});
  const ua=await page.evaluate(()=>navigator.userAgent);
  assert.match(ua,/Android/); assert.match(ua,/Chrome\//);
  assert.equal(ua.includes('; wv)'),false,'Android WebView is not Chrome');
@@ -71,6 +79,8 @@ try{
  });
  page.on('pageerror',err=>errors.push(err.message));
  await page.goto(app,{waitUntil:'domcontentloaded'});
+ assert.equal(page.url(),app,'Expected exact Android candidate URL');
+ assert.equal(await visibility(page),'visible','Android tab must be in the foreground');
  // Native system picker on Android; no File() injection or Playwright uploads in this positive path.
  const choose=page.getByRole('button',{name:'Выбрать файл'});
  const input=page.getByLabel('Исходный документ');
