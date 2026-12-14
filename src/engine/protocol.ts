@@ -4,6 +4,8 @@ export type Block = {
   level: number | null;
   confidence: number;
   preview: string;
+  evidence?: string[];
+  review_required?: boolean;
 };
 
 export type Entry = {
@@ -43,6 +45,7 @@ export type ExportInfo = {
   warnings: string[];
   field_update_state: 'pending_word' | 'estimated';
   has_toc: boolean;
+  independent_acceptance?: { status: 'PASS' | 'REVIEW' | 'FAIL'; issues: { code: string; severity: string }[]; rendered_layout: 'UNVERIFIED' };
 };
 
 export type Request = {

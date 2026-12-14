@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
 import { DocumentWorker } from '../engine/client';
 import type { Analysis, ExportInfo, FormatOptions, Reply } from '../engine/protocol';
-import { bibliographicLabels, bibliographyFields, settings, sources, titleFields, warningLabels } from './options';
+import { bibliographicLabels, bibliographyFields, settings, sources, titleFields, warningText } from './options';
 
 type Phase = 'pdf' | 'runtime' | 'analyze' | 'format' | 'paginate' | null;
 type Result = {
@@ -20,6 +20,11 @@ const labels = {
   analyze: 'Читаем структуру документа…',
   format: 'Оформляем документ и проверяем целостность…',
 };
+// The experimental importer is enabled only on an explicit loopback preview build.
+const pdfPreview = import.meta.env.VITE_ENABLE_PDF_PREVIEW === '1'
+  && ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+const docxAccept = '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const fileAccept = pdfPreview ? `${docxAccept},.pdf,application/pdf` : docxAccept;
 const baseSettings = { tables: true, drawings: true, references: true, bibliography: true, toc: true };
 const sizeLabel = (size: number) => size > 1_048_576
   ? `${(size / 1_048_576).toLocaleString('ru', { maximumFractionDigits: 1 })} МБ`
@@ -47,7 +52,7 @@ function PagePreview() {
 function Warnings({ warnings }: { warnings: string[] }) {
   if (!warnings.length) return null;
   return <ul className="warnings">
-    {warnings.map(code => <li key={code}>{warningLabels[code] ?? code}</li>)}
+    {warnings.map(code => <li key={code}>{warningText(code)}</li>)}
   </ul>;
 }
 
@@ -100,7 +105,9 @@ export default function App() {
 
   function cancel() {
     worker.current.stop();
-    pagination.current?.abort();
+    const activeImport = pagination.current;
+    pagination.current = null; // A cancelled import must not reset a replacement job's phase.
+    activeImport?.abort();
     cancelTimer();
     setPhase(null);
   }
@@ -148,7 +155,7 @@ export default function App() {
     });
     const url = URL.createObjectURL(blob);
     downloadUrl.current = url;
-    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full-14.docx';
+    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full16-next.docx';
     setResult({ url, name, info: message.info, metrics: message.measurements });
     worker.current.stop();
   }
@@ -166,33 +173,31 @@ export default function App() {
 
   async function pick(input?: File) {
     if (!input) return;
-    if (!/\.(docx|pdf)$/i.test(input.name) || input.size === 0 || input.size > 20 * 1024 * 1024) {
-      setError('Выберите непустой DOCX или PDF до 20 МБ.'); return;
-    }
+    const isPdf = /\.pdf$/i.test(input.name);
     reset();
-    if (/\.pdf$/i.test(input.name)) {
-      const controller = new AbortController(); pagination.current = controller; setPhase('pdf');
+    if (isPdf && !pdfPreview) {
+      setError('В этой версии поддерживается только DOCX.'); return;
+    }
+    if ((!isPdf && !/\.docx$/i.test(input.name)) || input.size === 0 || input.size > 20 * 1024 * 1024) {
+      setError(pdfPreview ? 'Выберите непустой DOCX или PDF до 20 МБ.' : 'Выберите непустой DOCX до 20 МБ.'); return;
+    }
+    if (isPdf) {
+      const controller = new AbortController();
+      pagination.current = controller;
+      setPhase('pdf');
       try {
-        if (location.origin === 'http://127.0.0.1:4187') {
-          const response = await fetch('/gost/import-pdf', {method:'POST', headers:{'Content-Type':'application/pdf','X-fkgost-pdf-import':'1'},body:input,signal:controller.signal});
-          if (!response.ok) throw new Error(await response.text());
-          const imported = await response.blob();
-          if (controller.signal.aborted) return;
-          setPdfNote(`PDF: ${response.headers.get('X-fkgost-pdf-tables') ?? '0'} редактируемых таблиц, ${response.headers.get('X-fkgost-pdf-visuals') ?? '0'} визуальных фрагментов; страниц целиком как изображение: ${response.headers.get('X-fkgost-pdf-raster-pages') ?? '0'}. Проверьте формулы и таблицы-картинки. OCR не применяется.`);
-          input = new File([imported], input.name.replace(/\.pdf$/i,'.docx'), {type:imported.type});
-        } else {
-          // Static site: the file never leaves the browser. Reject unsupported structures.
-          const { importPdf } = await import('../pdf/input');
-          const result = await importPdf(input, controller.signal, (n,total) => setPdfNote(`PDF: ${n} / ${total} страниц`));
-          if (controller.signal.aborted) return;
-          setPdfNote(`PDF: ${result.pages} страниц; ${result.tables} редактируемых таблиц. Экспериментальный онлайн-импорт; сложные PDF отклоняются. OCR не применяется.`);
-          input = result.file;
-        }
+        // Even in preview, process in the browser; do not POST document bytes.
+        const { importPdf } = await import('../pdf/input');
+        const result = await importPdf(input, controller.signal, () => undefined);
+        if (controller.signal.aborted) return;
+        setPdfNote(`PDF: ${result.pages} стр.; редактируемых таблиц: ${result.tables}. Сверьте результат с оригиналом. OCR не применяется.`);
+        input = result.file;
       } catch (e) {
         if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Не удалось импортировать PDF.');
         return;
-      } finally { if (pagination.current === controller) {pagination.current=null;setPhase(null);} }
-      if (controller.signal.aborted) return;
+      } finally {
+        if (pagination.current === controller) { pagination.current = null; setPhase(null); }
+      }
     }
     chosenFile.current = input; setFile(input); run('analyze', input);
   }
@@ -285,9 +290,10 @@ export default function App() {
           <div className="card-heading">
             <h2 id="document-title">Документ</h2>
             <p>Загрузите исходный отчёт, чтобы проверить его структуру.</p>
+            {pdfPreview && <p className="note">Локальный предпросмотр PDF: только текст и простые таблицы, без OCR.</p>}
           </div>
           <input ref={fileInput} className="assistive" id="word-file" type="file"
-            accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            accept={fileAccept}
             onChange={event => pick(event.target.files?.[0])} aria-label="Исходный документ" tabIndex={-1} />
           {!file ? <div className={`dropzone ${dragging ? 'dragging' : ''}`}
             onDragOver={event => { event.preventDefault(); setDragging(true); }}
@@ -295,7 +301,7 @@ export default function App() {
             onDrop={event => { event.preventDefault(); setDragging(false); pick(event.dataTransfer.files[0]); }}>
             <DocumentMark />
             <strong>Добавьте отчёт</strong>
-            <span>Перетащите DOCX или PDF сюда · до 20 МБ</span>
+            <span>Перетащите {pdfPreview ? 'DOCX или PDF' : 'DOCX'} сюда · до 20 МБ</span>
             <button type="button" className="button primary" onClick={() => fileInput.current?.click()}>
               Выбрать файл
             </button>
@@ -386,7 +392,7 @@ export default function App() {
           {result && <div className="output" data-wasm-bytes={result.metrics.wasmBytes}
             data-processing-ms={Math.round(result.metrics.processingMs)}>
             <div className="output-heading"><span className="result-dot" aria-hidden="true">✓</span>
-              <div><h3>Документ готов</h3><span>Целостность проверена</span></div></div>
+              <div><h3>Документ готов</h3><span>{result.info.independent_acceptance?.status === 'FAIL' ? 'Обнаружены изменения защищённых данных' : result.info.independent_acceptance?.status === 'REVIEW' ? 'Требуется проверка изменений' : 'Контроль структуры выполнен; вёрстка не подтверждена'}</span></div></div>
             <div className="template-actions">
               <a className="button primary" href={result.url} download={result.name}>Скачать DOCX</a>
             </div>

@@ -24,6 +24,8 @@ def fkgost_job(operation, source, profile, options):
         if operation == "analyze":
             return json.dumps(analyze(bytes(source), json.loads(profile))), None
         result = format_docx(bytes(source), json.loads(profile), json.loads(options))
+        if result.get("independent_acceptance", {}).get("status") == "FAIL":
+            raise PackageError("Независимая проверка выявила изменение защищённых данных. Выдача файла остановлена; исходник не изменён.")
         output = result.pop("bytes")
         return json.dumps(result), output
     except PackageError as error:

@@ -52,38 +52,7 @@ def empty_layout_paragraph(node):
 
 
 def tidy_cover_and_contents(package, body):
-    cover = find_cover(body)
-    if cover:
-        _, city = cover
-        section = package.document.getElementsByTagNameNS(W, "sectPr")[0]
-        reference = next((node for node in children(section, W, "footerReference")
-                          if value(node, "type") == "first"), None)
-        if reference is not None:
-            relation_id = reference.getAttributeNS(REL[:-1], "id")
-            footer_path = package.rels[package.main][relation_id][1]
-            footer = package.dom(footer_path)
-            if all(empty_layout_paragraph(node) for node in children(footer.documentElement)):
-                for empty in children(footer.documentElement):
-                    footer.documentElement.removeChild(empty)
-                line = element(footer.documentElement, "p")
-                props = ensure(line, "pPr")
-                ensure(props, "pStyle", {"val": paragraph_style(city)})
-                ensure(props, "jc", {"val": "center"})
-                ensure(props, "spacing", {"before": 0, "after": 425, "line": 240, "lineRule": "auto"})
-                line.appendChild(text_run(line, text(city).strip()))
-                footer.documentElement.appendChild(line)
-                save(package, footer_path, footer)
-                previous = city.previousSibling
-                while empty_layout_paragraph(previous):
-                    node, previous = previous, previous.previousSibling
-                    body.removeChild(node)
-                following = city.nextSibling
-                while empty_layout_paragraph(following):
-                    node, following = following, following.nextSibling
-                    body.removeChild(node)
-                body.removeChild(city)
-                if following is not None and following.localName == "p":
-                    ensure(ensure(following, "pPr"), "pageBreakBefore", {"val": 1})
+    # City/year are body content. Never transfer them into a footer.
     for block in children(body, W, "sdt"):
         if not any(code.strip().startswith("TOC ") for code in field_instructions(block)):
             continue

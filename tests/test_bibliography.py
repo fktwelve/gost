@@ -63,3 +63,18 @@ class BibliographyTests(unittest.TestCase):
         entries = locate_entries(result)
         apply_bibliography(result, apply_styles(result, PROFILE), entries, {})
         self.assertEqual(parts(BytesIO(result.write())), parts(BytesIO(output)))
+
+    def test_native_list_does_not_number_trailing_prose_on_repeat(self):
+        source = input_with_paragraphs('''
+<w:p><w:r><w:t>Список литературы</w:t></w:r></w:p>
+<w:p><w:r><w:t>1. Учебная работа.</w:t></w:r></w:p>
+<w:p><w:r><w:t>2. Методические указания.</w:t></w:r></w:p>
+<w:p><w:r><w:t>Примечание: записи приведены в неполном виде.</w:t></w:r></w:p>
+''')
+        p = Package(source)
+        apply_bibliography(p, apply_styles(p, PROFILE), locate_entries(p), {})
+        once = p.write()
+        p = Package(once)
+        self.assertEqual(len(locate_entries(p)), 2)
+        apply_bibliography(p, apply_styles(p, PROFILE), locate_entries(p), {})
+        self.assertEqual(parts(BytesIO(p.write())), parts(BytesIO(once)))

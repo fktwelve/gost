@@ -13,11 +13,11 @@ def process(source,backend='estimate',progress=None):
     if backend=='estimate':
         from engine_py.fkgost.autonomous import format_docx as autonomous
         result=autonomous(source,profile)
+        if result['independent_acceptance']['status']=='FAIL':raise ValueError('Независимая проверка выявила изменение защищённых данных. Выдача остановлена.')
         return result['bytes'],result['warnings']
-    from .normalize_input import normalize
-    source,changes=normalize(source)
-    result=format_docx(source,profile)
-    result['warnings'] += changes
+    from engine_py.fkgost.autonomous import format_docx as autonomous
+    result=autonomous(source,profile)
+    if result['independent_acceptance']['status']=='FAIL':raise ValueError('Независимая проверка выявила изменение защищённых данных. Выдача остановлена.')
     progress('Проверка фактической вёрстки и содержания')
     backend=('word' if sys.platform=='darwin' else 'lo') if backend=='auto' else backend
     if backend=='word': output=fill_pages(result['bytes'],measure_pages=lambda p:measure(p))

@@ -94,7 +94,7 @@ def rel_part(package, kind):
 
 def save(package, path, dom):
     package.xml[path] = dom
-    package.changed[path] = dom.toxml(encoding="UTF-8")
+    package.changed[path] = dom
 
 
 def related_xml(package, kind, mime, root_name, filename=None):

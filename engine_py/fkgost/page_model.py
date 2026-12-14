@@ -4,6 +4,7 @@ This is a heuristic model, not an implementation of Word's rendering engine.
 """
 from dataclasses import dataclass
 import math
+from functools import lru_cache
 import re
 import unicodedata
 from .opc import W, WP, M, REL, children, first
@@ -41,9 +42,13 @@ def glyph_em(c):
     return .52
 
 
-def advance(s, em, bold=False):
+@lru_cache(maxsize=16384)
+def _advance_em(s, bold):
     metrics=BOLD if bold else REGULAR
-    return sum(metrics[c] if c in metrics else glyph_em(c)*(1.045 if bold else 1) for c in s)*em
+    return sum(metrics[c] if c in metrics else glyph_em(c)*(1.045 if bold else 1) for c in s)
+
+def advance(s, em, bold=False):
+    return _advance_em(s, bold)*em
 
 
 def wrap(s, width, em, first_indent=0, bold=False):
@@ -90,7 +95,7 @@ class Block:
 class Model:
     def __init__(self, package, profile, safety=1.0, precise_inline=False):
         self.p=package;self.profile=profile;self.safety=safety;self.precise_inline=precise_inline;self.warnings=set()
-        self.styles={};self.default_style="";self.doc_defaults=None
+        self.styles={};self.default_style="";self.doc_defaults=None;self._inherited={}
         for kind,target,external in package.rels.get(package.main,{}).values():
             if kind==REL+'styles' and not external:
                 root=package.dom(target).documentElement
@@ -182,16 +187,21 @@ class Model:
     def prop_chain(self,p,kind):
         direct=first(first(p,W,'pPr'),W,'rPr') if kind=='rPr' else first(p,W,kind)
         if direct is not None:yield direct
-        ident=paragraph_style(p) or self.default_style;seen=set()
-        while ident in self.styles and ident not in seen:
-            seen.add(ident);s=self.styles[ident];pr=first(s,W,kind)
-            if pr is not None:yield pr
-            ident=value(first(s,W,'basedOn'))
-        if self.default_style not in seen and self.default_style in self.styles:
-            pr=first(self.styles[self.default_style],W,kind)
-            if pr is not None:yield pr
-        pr=first(first(self.doc_defaults,W,kind+'Default'),W,kind)
-        if pr is not None:yield pr
+        ident=paragraph_style(p) or self.default_style
+        key=(ident,kind)
+        if key not in self._inherited:
+            seen=set(); chain=[]
+            while ident in self.styles and ident not in seen:
+                seen.add(ident);st=self.styles[ident];pr=first(st,W,kind)
+                if pr is not None:chain.append(pr)
+                ident=value(first(st,W,'basedOn'))
+            if self.default_style not in seen and self.default_style in self.styles:
+                pr=first(self.styles[self.default_style],W,kind)
+                if pr is not None:chain.append(pr)
+            pr=first(first(self.doc_defaults,W,kind+'Default'),W,kind)
+            if pr is not None:chain.append(pr)
+            self._inherited[key]=tuple(chain)
+        yield from self._inherited[key]
 
     def prop(self,p,tag,kind='pPr'):
         return next((v for pr in self.prop_chain(p,kind) if (v:=first(pr,W,tag)) is not None),None)

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the validated DOCX-only build
+        description: Publish only after all technical and manual release gates pass
         type: boolean
         required: true
         default: false
@@ -20,6 +20,8 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,43 +36,26 @@ jobs:
       - run: python scripts/preflight.py --json "$RUNNER_TEMP/fkgost-test-results.json"
       - run: node --experimental-strip-types scripts/test_pdf_grid.mjs
       - run: npm ci
+      - run: npm run typecheck
       - run: npx playwright install --with-deps chromium webkit firefox
-      - name: Build and verify the DOCX-only Pages distribution
+      - name: Check opt-in loopback PDF preview
+        env:
+          VITE_ENABLE_PDF_PREVIEW: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/pdf-preview
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          p = Path('src/ui/App.tsx')
-          src = p.read_text(encoding='utf-8')
-          changes = {
-            "    if (!input) return;": "    if (!input) return;\n    if (/\\.pdf$/i.test(input.name)) { setError('В этой версии поддерживается только DOCX.'); return; }",
-            'accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"': 'accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"',
-            'Выберите непустой DOCX или PDF до 20 МБ.': 'Выберите непустой DOCX до 20 МБ.',
-            'Перетащите DOCX или PDF сюда': 'Перетащите DOCX сюда',
-          }
-          for old, new in changes.items():
-              if src.count(old) != 1:
-                  raise SystemExit('DOCX-only source marker changed: ' + old)
-              src = src.replace(old, new)
-          p.write_text(src, encoding='utf-8')
-          PY
-          cat >> tests/browser.spec.js <<'JS'
-          test('Pages rejects PDF in picker and drop zone', async ({page}) => {
-            await page.goto('/gost/');
-            await expect(page.getByLabel('Исходный документ')).not.toHaveAttribute('accept', /pdf/);
-            const dataTransfer = await page.evaluateHandle(() => {
-              const data = new DataTransfer();
-              data.items.add(new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }));
-              return data;
-            });
-            await page.locator('.dropzone').dispatchEvent('drop', {dataTransfer});
-            await expect(page.getByRole('status')).toContainText('только DOCX');
-            await expect(page.getByRole('link', {name: 'Скачать DOCX'})).toHaveCount(0);
-          });
-          JS
-          npm run typecheck
           npm run build
-          python scripts/audit_release.py --dist
-          npx playwright test tests/browser.spec.js --grep "format and download|reject invalid DOCX|approved light palette|Pages rejects PDF" --retries=1
+          npx playwright test tests/browser-pdf.spec.js
+      - name: Rebuild public DOCX-only distribution
+        run: npm run build
+      - run: python scripts/audit_release.py --dist
+      - name: Check the public build
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/default
+        run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js
+      - name: Measure browser performance
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/bench
+        run: npx playwright test tests/browser-bench.spec.js --project=chromium
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -79,6 +64,11 @@ jobs:
             ${{ runner.temp }}/fkgost-test-results.json
             playwright-report/
           if-no-files-found: warn
+      - name: Require complete release evidence for the built artifact
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+        run: |
+          python scripts/audit_release.py --publish
+          python -m scripts.release_gate gates/release-evidence.json
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
         with:
@@ -95,6 +85,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/audit_release.py --publish
       - uses: actions/configure-pages@v5
       - id: deployment
         uses: actions/deploy-pages@v4

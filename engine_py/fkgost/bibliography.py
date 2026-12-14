@@ -3,14 +3,14 @@ from datetime import datetime
 import re
 from urllib.parse import urlsplit
 
-from .analyze import classify, named_roles, text
+from .analyze import classify, named_roles, text, bibliography_heading, BIBLIO_HEADINGS
 from .fields import text_run
 from .opc import PackageError, W, children, first
 from .references import plain_paragraph, replace_range
 from .styles import apply_number, assign, numbering
 from .word import ensure, remove, save
 
-HEADINGS = {"список используемой литературы", "список использованной литературы", "список литературы", "библиографический список"}
+HEADINGS = BIBLIO_HEADINGS
 PREFIX = re.compile(r"^\s*(?:\d{1,4}[.)]|\[\d{1,4}\])\s+")
 BOOK = ("title", "place", "publisher", "year")
 REQUIRED = {
@@ -43,23 +43,31 @@ def locate_entries(package):
     roles = named_roles(package)
     entries = {}
     active = False
+    in_numbered_entries = False
+
+    def numbered(node):
+        return bool(PREFIX.match(text(node)) or node.getElementsByTagNameNS(W, "numPr"))
+
     for index, node in enumerate(children(body)):
         if (node.namespaceURI, node.localName) != (W, "p"):
             if node.localName != "sectPr":
                 active = False
             continue
         name = " ".join(text(node).casefold().split())
-        if name in HEADINGS:
+        if bibliography_heading(name):
             active = True
+            in_numbered_entries = False
         elif active:
             kind, _, _ = classify(node, roles)
             if kind in {"heading", "unnumbered_heading", "appendix", "toc"}:
                 active = False
             elif name:
-                if entries and PREFIX.match(text(next(reversed(entries.values())))) and not PREFIX.match(text(node)) and not node.getElementsByTagNameNS(W,"numPr"):
-                    active=False
+                is_numbered = numbered(node)
+                if in_numbered_entries and not is_numbered:
+                    active = False
                     continue
                 entries[index] = node
+                in_numbered_entries |= is_numbered
     return entries
 
 

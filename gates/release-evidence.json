@@ -1,0 +1,17 @@
+{
+  "core_sha256": null,
+  "python_full_suite": "NOT RUN",
+  "docx_private_corpus": "NOT RUN",
+  "docx_repeat": "NOT RUN",
+  "docx_render": "NOT RUN",
+  "word_native": "NOT RUN",
+  "safari_browser": "NOT RUN",
+  "production_build": "NOT RUN",
+  "browser_engine": "NOT RUN",
+  "synthetic_matrix": "NOT RUN",
+  "synthetic_operations": 0,
+  "unique_inputs": 0,
+  "expected_unique_inputs": 30,
+  "pdf_enabled": true,
+  "pdf_full_acceptance": "NOT RUN"
+}
