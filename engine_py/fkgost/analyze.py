@@ -3,7 +3,7 @@ from collections import Counter
 import hashlib
 import re
 
-from .opc import C, M, REL, W, WP, Package, children, first
+from .opc import C, M, REL, W, WP, Package, children, first, xml_memo
 
 
 def text(node):
@@ -101,14 +101,26 @@ def named_roles(package):
     for kind, target, external in package.rels.get(package.main, {}).values():
         if kind != REL + "styles" or external:
             continue
-        styles = package.dom(target).documentElement
-        for style in children(styles, W, "style"):
-            props = first(style, W, "pPr")
-            level = first(props, W, "outlineLvl") if props else None
-            if level is not None:
-                value = level.getAttributeNS(W, "val")
-                if value.isascii() and value.isdecimal() and int(value) in range(9):
-                    roles[style.getAttributeNS(W, "styleId")] = int(value) + 1
+        # Preserve live edits and the footer DOM inventory used by request_update,
+        # even if a nonstandard package also links a footer as its style sheet.
+        if (target in package.xml or target.startswith("word/footer")
+                or package.content_type(target).endswith(".footer+xml")):
+            roles.update(_style_roles(package.dom(target).documentElement))
+        else:
+            roles.update(xml_memo(package.parts[target], package.limits, "outline",
+                                  lambda: _style_roles(package.dom(target).documentElement)))
+    return roles
+
+
+def _style_roles(styles):
+    roles = {}
+    for style in children(styles, W, "style"):
+        props = first(style, W, "pPr")
+        level = first(props, W, "outlineLvl") if props else None
+        if level is not None:
+            value = level.getAttributeNS(W, "val")
+            if value.isascii() and value.isdecimal() and int(value) in range(9):
+                roles[style.getAttributeNS(W, "styleId")] = int(value) + 1
     return roles
 
 

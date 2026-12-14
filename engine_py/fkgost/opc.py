@@ -1,4 +1,6 @@
 """Validated, in-memory access to Office Open XML packages."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
@@ -52,7 +54,42 @@ def first(node, ns, name):
     return None
 
 
+_job_xml = ContextVar("fkgost_job_xml", default=None)
+
+
+@contextmanager
+def xml_job():
+    """Only reuse pure XML results inside a single synchronous analysis or export."""
+    cache = {}
+    token = _job_xml.set(cache)
+    try:
+        yield
+    finally:
+        cache.clear()
+        _job_xml.reset(token)
+
+
+def xml_memo(data, limits, purpose, read):
+    """Bounded, exact-byte memoization; never share DOMs, audits or failures."""
+    cache = _job_xml.get()
+    if (cache is None or type(data) is not bytes or type(limits) is not Limits
+            or not 65536 <= len(data) <= MIB):
+        return read()
+    key = (data, limits, purpose)
+    if key in cache:
+        return cache[key]
+    result = read()
+    if len(cache) < 8:
+        cache[key] = result
+    return result
+
+
 def _validate_xml(data, limits, check_fields=False):
+    return xml_memo(data, limits, ("validate", check_fields),
+                    lambda: _parse_checked_xml(data, limits, check_fields))
+
+
+def _parse_checked_xml(data, limits, check_fields):
     """Validate untrusted XML without building a disposable DOM for unrelated parts."""
     if len(data) > limits.xml:
         raise PackageError("Слишком большой XML внутри документа.")

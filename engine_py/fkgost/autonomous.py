@@ -3,7 +3,7 @@ Page numbers are estimates; DOCX remains editable, Word fields remain live.
 """
 import hashlib,re
 from . import pipeline
-from .opc import Package,PackageError,W,M,WP,C,REL,children,first
+from .opc import Package,PackageError,W,M,WP,C,REL,children,first,xml_job
 from .word import ensure,save,value,remove,element
 from .fields import has_field,text_run
 from .analyze import text,protected_front,find_cover,paragraph_style
@@ -27,6 +27,7 @@ def _prepare(source, original=None):
     return normalized,warnings
 
 
+@xml_job()
 def analyze(source, profile=None):
     from .analyze import analyze_package
     raw=Package(source);raw_map=analyze_package(raw)
@@ -380,6 +381,7 @@ def text_code(n):
     return ''.join(c.data for c in n.childNodes if c.nodeType==c.TEXT_NODE)
 
 
+@xml_job()
 def format_docx(source,profile,options=None):
     options=dict(options or {})
     profile=dict(profile, preserve_table_grid=True)
