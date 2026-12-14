@@ -1,6 +1,6 @@
 """Conservative normalization of standalone floating pictures/charts and verifiable manual TOCs."""
 import re
-from .opc import Package,W,WP,C,children,first
+from .opc import Package,W,WP,C,M,children,first
 from .objects import PIC
 from .analyze import text, visible_text, find_cover, protected_front, paragraph_style, bibliography_heading
 from .word import ensure,element,save,value,remove
@@ -103,6 +103,30 @@ def normalize(source):
                 ensure(pp,'pStyle',{'val':'TOC'+str(level)})
                 ensure(pp,'outlineLvl',{'val':9});ensure(pp,'numPr');ensure(first(pp,W,'numPr'),'numId',{'val':0})
             changes.append('manual_toc_unmatched_preserved')
+    # A display equation sometimes has its explicit number in the next
+    # paragraph. Move only an unambiguous, immediately adjacent label so the
+    # existing reference planner sees it before it invents a fresh sequence.
+    marker=re.compile(r'^\s*(?:форм\.|формула)\s*(?:№\s*)?(?:\((\d{1,5})\)|(\d{1,5}))\.?\s*$',re.I)
+    paragraphs=children(body)
+    label_layout={'pStyle','spacing','ind','jc','tabs','rPr'}
+    for formula,label in zip(paragraphs,paragraphs[1:]):
+        if formula in front or label in front or any((n.namespaceURI,n.localName)!=(W,'p') for n in (formula,label)):
+            continue
+        if not plain_paragraph(formula,formula=True) or text(formula).strip() or not plain_paragraph(label):
+            continue
+        if len(formula.getElementsByTagNameNS(M,'oMath'))!=1:
+            continue
+        if paragraph_style(label).casefold() not in ('','normal'):
+            continue
+        props=first(label,W,'pPr')
+        if props is not None and any(x.namespaceURI!=W or x.localName not in label_layout for x in children(props)):
+            continue
+        match=marker.fullmatch(text(label))
+        if not match:
+            continue
+        formula.appendChild(text_run(formula,'('+(match[1] or match[2])+')'))
+        body.removeChild(label)
+        changes.append('detached_equation_label_joined')
     from .strict import prepare
     changes.extend(prepare(p))
     # Cached automatic contents: only change an exact alias when its internal

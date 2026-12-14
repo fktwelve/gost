@@ -266,7 +266,8 @@ def _fill_cache(package, pages, profile):
     count=0
     # Some native Word TOCs store the page as a numeric hyperlink, not PAGEREF.
     # Update only a known TOC row with matching internal title/page anchors.
-    if has_field(package.document,'TOC'):
+    has_toc=has_field(package.document,'TOC')
+    if has_toc:
         for row in package.document.getElementsByTagNameNS(W,'p'):
             if not re.fullmatch(r'TOC[1-9]',paragraph_style(row),re.I):
                 continue
@@ -290,30 +291,45 @@ def _fill_cache(package, pages, profile):
                 target=targets[0]
                 while target.firstChild:target.removeChild(target.firstChild)
                 target.appendChild(package.document.createTextNode(new));count+=1
-    for code in package.document.getElementsByTagNameNS(W,'instrText'):
-        m=re.fullmatch(r'\s*PAGEREF (fk_toc_\d+) \\h\s*',text_code(code),re.I)
-        if not m or m[1] not in pages: continue
-        parent=code.parentNode.parentNode;run=code.parentNode.nextSibling; separated=False; targets=[]
-        while run is not None:
-            if run.nodeType==run.ELEMENT_NODE:
-                kind=value(first(run,W,'fldChar'),'fldCharType')
-                if kind=='end':
-                    new_value=str(pages[m[1]])
-                    if ''.join(text_code(n) for n in targets)==new_value:
-                        break
-                    for n in targets:
-                        old_run=n.parentNode
-                        old_run.removeChild(n)
-                        if all(x.localName=='rPr' for x in children(old_run)):
-                            old_run.parentNode.removeChild(old_run)
-                    replacement=text_run(parent,new_value)
-                    props=ensure(replacement,'rPr')
-                    formatting(props,profile['font'],profile['font_half_points'])
-                    for tag,val in [('i',0),('iCs',0),('b',0),('bCs',0),('u','none'),('highlight','none'),('caps',0),('smallCaps',0)]:ensure(props,tag,{'val':val})
-                    parent.insertBefore(replacement,run);count+=1;break
-                if separated:targets.extend(children(run,W,'t'))
-                separated |= kind=='separate'
-            run=run.nextSibling
+    # Word also stores PAGEREF as a complex field, commonly inside the
+    # same hyperlink as the title. Change only numeric results in known TOC
+    # paragraphs and do not consume a neighbouring or nested field.
+    for code in list(package.document.getElementsByTagNameNS(W,'instrText')):
+        m=re.fullmatch(r'\s*PAGEREF\s+(fk_toc_\d+|_Toc[0-9A-Za-z_]+)\s+\\h\s*',text_code(code),re.I)
+        if not has_toc or not m or m[1] not in pages:continue
+        command=code.parentNode;parent=command.parentNode
+        if command.localName!='r' or parent.localName not in {'p','hyperlink'}:continue
+        row=parent.parentNode if parent.localName=='hyperlink' else parent
+        if row.localName!='p' or not re.fullmatch(r'TOC[1-9]',paragraph_style(row),re.I):continue
+        if parent.localName=='hyperlink' and (value(parent,'anchor')!=m[1] or parent.getAttributeNS(REL[:-1],'id')):continue
+        def kind(run):
+            return value(first(run,W,'fldChar'),'fldCharType') if run is not None and run.localName=='r' else ''
+        siblings=children(parent,W)
+        idx=siblings.index(command)
+        if idx==0 or kind(siblings[idx-1])!='begin' or idx+1>=len(siblings) or kind(siblings[idx+1])!='separate':continue
+        if any(n.localName not in {'rPr','instrText'} for n in children(command,W)) or len(children(command,W,'instrText'))!=1:continue
+        targets=[];terminal=None
+        for run in siblings[idx+2:]:
+            if kind(run)=='end':
+                terminal=run;break
+            if run.localName!='r' or any(n.localName not in {'rPr','t'} for n in children(run,W)):break
+            targets.extend(children(run,W,'t'))
+        if terminal is None:continue
+        previous=''.join(text_code(n) for n in targets)
+        new=str(pages[m[1]])
+        if previous==new or (previous and not re.fullmatch(r'[0-9]+',previous)):continue
+        if targets:
+            # Preserve the cached page's existing formatting and XML structure.
+            for i,target in enumerate(targets):
+                while target.firstChild:target.removeChild(target.firstChild)
+                if i==0:target.appendChild(package.document.createTextNode(new))
+        else:
+            replacement=text_run(parent,new)
+            props=ensure(replacement,'rPr')
+            formatting(props,profile['font'],profile['font_half_points'])
+            for tag,val in [('i',0),('iCs',0),('b',0),('bCs',0),('u','none'),('highlight','none'),('caps',0),('smallCaps',0)]:ensure(props,tag,{'val':val})
+            parent.insertBefore(replacement,terminal)
+        count+=1
     save(package,package.main,package.document)
     return count
 

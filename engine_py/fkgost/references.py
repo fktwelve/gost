@@ -194,6 +194,28 @@ def formula_tabs(node):
     node.insertBefore(run, inline_math.nextSibling)
 
 
+def main_sequence_count(field_codes):
+    return sum(code.split()[:2] == ['SEQ', 'FKEquation'] for code in field_codes)
+
+
+def main_equation_offsets(package):
+    # Explicit targets are processed before automatic unnumbered displays.
+    # Account for the intervening fields now so stored results agree with
+    # their eventual document-order SEQ and REF values, even before Word opens.
+    from .fields import field_instructions
+    body = first(package.document.documentElement, W, "body")
+    offsets = {}
+    count = 0
+    for node in children(body, W, "p"):
+        offsets[node] = count
+        if has_field(node, "SEQ"):
+            count += main_sequence_count(field_instructions(node))
+        elif not text(node).strip() and plain_paragraph(node, formula=True):
+            count += len(children(node, M, "oMath"))
+            count += sum(len(children(wrapper, M, "oMath")) for wrapper in children(node, M, "oMathPara"))
+    return offsets
+
+
 def number_display_equations(package, ids):
     """Add right-aligned native fields to standalone OMML only."""
     from .fields import field_instructions
@@ -209,7 +231,7 @@ def number_display_equations(package, ids):
         if not expressions and not wrappers:
             continue
         if has_field(node, "SEQ"):
-            number += sum(code.strip().startswith("SEQ FKEquation") for code in field_instructions(node))
+            number += main_sequence_count(field_instructions(node))
             continue
         if text(node).strip() or not plain_paragraph(node, formula=True):
             continue
@@ -257,6 +279,7 @@ def apply_references(package, ids, plan):
                    if value(node, "id").isdigit()] + [-1]) + 1
     names = {value(node, "name").casefold() for node in package.document.getElementsByTagNameNS(W, "bookmarkStart")}
     counters = Counter()
+    offsets = main_equation_offsets(package) if any(t.kind == "equation" and not t.scope for t in targets) else {}
     for target in targets:
         if target.kind in blocked:
             continue
@@ -266,7 +289,8 @@ def apply_references(package, ids, plan):
         if target.scope:
             sequence += "App" + str(ord(target.scope))
         target.sequence = sequence
-        target.number = (target.scope + "." if target.scope else "") + str(counters[key])
+        offset = offsets.get(target.node, 0) if target.kind == "equation" and not target.scope else 0
+        target.number = (target.scope + "." if target.scope else "") + str(counters[key] + offset)
         while f"fk_{sequence}_{next_id}".casefold() in names:
             next_id += 1
         target.bookmark = f"fk_{sequence}_{next_id}"

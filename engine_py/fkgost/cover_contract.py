@@ -31,7 +31,7 @@ NAME_END=re.compile(r'(?P<name>[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.|
 
 def clean(s):return ' '.join(s.split())
 def safe(p):
-    return p.localName=='p' and all(c.localName=='pPr' or (c.localName=='r' and all(q.localName in {'rPr','t','tab','br','lastRenderedPageBreak'} for q in children(c))) for c in children(p)) and not p.getElementsByTagNameNS(W,'sectPr')
+    return p.localName=='p' and all(c.localName=='pPr' or (c.localName=='r' and all(q.localName in {'rPr','t','tab','br','lastRenderedPageBreak'} for q in children(c))) for c in children(p)) and not any(p.getElementsByTagNameNS(W,k) for k in ('sectPr','vertAlign'))
 
 def set_line(p,s,profile,style,align='center',before=0,bold=False):
     for c in list(children(p)):p.removeChild(c)
@@ -100,11 +100,46 @@ def role_rows(pkg,lines,missing_placeholders=True):
         if not any(re.search(r'\b(?:доцент|профессор|ассистент|преподаватель|кандидат|доктор|к\.[а-я]+\.н\.|д\.[а-я]+\.н\.)',x,re.I) for x in rows):pkg.warnings.append('title_reviewer_credentials_missing')
     return result,notes
 
+# Only reflow known institutional text if the source contains the entire
+# approved header: extra words, affiliations, or credentials must not vanish.
+def reflow_verified_header(blocks,profile):
+    visible=[(p,clean(visible_text(p))) for p in blocks if clean(visible_text(p))]
+    approved=MINISTRY_LINES+GUBKIN_LINES
+    def key(s):
+        return re.sub(r'\s+','',s).casefold()
+    expected=key(' '.join(approved))
+    joined=''
+    for i,(p,line) in enumerate(visible):
+        joined+=key(line)
+        if not expected.startswith(joined):return False
+        if joined!=expected:continue
+        consumed=[block for block,_ in visible[:i+1]]
+        body=consumed[0].parentNode
+        # The complete verified header may span multiple existing paragraphs.
+        # Any source blank between those paragraphs is just vertical spacing.
+        prefix=blocks[:blocks.index(consumed[-1])+1]
+        for line in approved:
+            item=element(body,'p')
+            body.insertBefore(item,prefix[0])
+            set_line(item,line,profile,'FKTitleUniversity')
+        after=prefix[-1].nextSibling
+        if after is not None and clean(visible_text(after)):
+            blank=element(body,'p')
+            body.insertBefore(blank,after)
+            set_line(blank,'',profile,'FKTitleBlank')
+        for old in prefix:body.removeChild(old)
+        return True
+    return False
+
+
 def preserve_cover_lines(pkg,profile,blocks,city):
     """Format the existing title in source order. No template reconstruction,
     relocation of disclaimers, or joining distinct institutional/topic lines."""
-    body=blocks[0].parentNode;work=False;people=False;seen_work=False;seen_people=False
-    previous_blank=False;blank_added=False
+    body=blocks[0].parentNode
+    if reflow_verified_header(blocks,profile):
+        blocks=children(body)[:children(body).index(city)+1]
+    work=False;people=False;seen_people=False
+    previous_blank=False
     for p in list(blocks):
         raw=visible_text(p);parts=[clean(raw)] if p is city else [clean(x) for x in raw.replace('\t','\n').splitlines() if clean(x)]
         if not parts:
@@ -139,7 +174,7 @@ def preserve_cover_lines(pkg,profile,blocks,city):
                     before=650 if not seen_people else 0;people=True;seen_people=True
                     style='FKTitlePerson';align='right'
                     if re.match(r'^(?:Все ФИО\b|Учебный пример\s*[•·—-]\s*данные вымышленные)',line,re.I):style='FKTitleMain';align='center'
-                elif iswork:work=True;seen_work=True;style='FKTitleWork';align='center';bold=True
+                elif iswork:work=True;style='FKTitleWork';align='center';bold=True
                 elif academic:style='FKTitleMain';align='center'
                 elif work:style='FKTitleTopic';align='center'
                 else:style='FKTitleUniversity';align='center'
