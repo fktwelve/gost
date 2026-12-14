@@ -14,7 +14,7 @@ const name='fkgost-android-qa.docx';
 const src=path.join(out,name);
 py('-c','from pathlib import Path; import sys; from tests.test_references import report; Path(sys.argv[1]).write_bytes(report())', src);
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const app='http://10.0.2.2:4173/gost/';
+const app='http://127.0.0.1:4173/gost/';
 const listing=adb('shell','pm','path',pkg);
 assert.match(listing,/^package:.*\.apk/m,'Official Android emulator must actually have Chrome installed');
 const version=adb('shell','dumpsys','package',pkg).match(/versionName=([^\s]+)/)?.[1];
@@ -26,6 +26,10 @@ const sdk=adb('shell','getprop','ro.build.version.sdk').trim();
 const fingerprint=adb('shell','getprop','ro.build.fingerprint').trim();
 assert.equal(sdk,'35','Expected Android SDK 35');
 assert.equal((await fetch('http://127.0.0.1:4173/gost/')).status,200,'Expected running local candidate');
+// Android's 10.0.2.2 alias isn't a trustworthy origin. Keep the candidate
+// on genuine loopback, without allowing insecure downloads or changing Chrome.
+adb('reverse','--no-rebind','tcp:4173','tcp:4173');
+process.once('exit',()=>adb('reverse','--remove','tcp:4173'));
 adb('shell','mkdir','-p','/sdcard/Download');
 adb('push',src,'/sdcard/Download/'+name);
 adb('shell','am','broadcast','-a','android.intent.action.MEDIA_SCANNER_SCAN_FILE','-d','file:///sdcard/Download/'+name);
@@ -79,6 +83,7 @@ try{
  });
  page.on('pageerror',err=>errors.push(err.message));
  await page.goto(app,{waitUntil:'domcontentloaded'});
+ assert.equal(await page.evaluate(()=>window.isSecureContext),true,'Expected Android loopback secure context');
  assert.equal(page.url(),app,'Expected exact Android candidate URL');
  assert.equal(await visibility(page),'visible','Android tab must be in the foreground');
  // Native system picker on Android; no File() injection or Playwright uploads in this positive path.
@@ -115,14 +120,24 @@ try{
  assert.match(claimed??'',/^fkgost-android-qa[\w.-]*\.docx$/i);
  assert.notEqual(claimed,name);
  const devicePath='/sdcard/Download/'+claimed;
- assert.equal(adb('shell','ls','/sdcard/Download').split(/\r?\n/).includes(claimed),false,'Stale device output');
+ const files=()=>adb('shell','ls','-1','/sdcard/Download').replace(/\r/g,'').split('\n').filter(Boolean);
+ assert.equal(files().includes(claimed),false,'Stale device output');
+ console.log('Expected Android download:',claimed);
  await link.click();
- let previous='';
+ let previous='',inspected=false;
  const start=Date.now();
  for(;;){
-  const current=adb('shell','ls','-l','/sdcard/Download').split(/\r?\n/).find(x=>x.endsWith(' '+claimed))??'';
-  if(current&&current===previous)break;
-  if(Date.now()-start>60_000)throw Error('No completed native Chrome download in Android shared Downloads');
+  const names=files();
+  const current=names.includes(claimed)?adb('shell','stat','-c','%s',devicePath).trim():'';
+  if(current&&current===previous&&Number(current)>0)break;
+  if(!inspected&&!current&&Date.now()-start>3000){
+   inspected=true;
+   execFileSync('python3',['scripts/android-documents-picker.py','--download',claimed],{stdio:'inherit',timeout:45_000});
+  }
+  if(Date.now()-start>60_000){
+   console.log('Android synthetic download entries:',names.filter(n=>n.startsWith('fkgost-android-qa')));
+   throw Error('No completed native Chrome download in Android shared Downloads');
+  }
   previous=current;await sleep(1200);
  }
  const downloaded=path.join(out,'android-output.docx');

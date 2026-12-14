@@ -82,8 +82,39 @@ def chrome_first_run():
         time.sleep(1)
 
 
+def chrome_download(name):
+    if not re.fullmatch(r"fkgost-android-qa[\w.-]*\.docx", name):
+        raise ValueError("Not a synthetic DOCX")
+    deadline = time.monotonic() + 22
+    while time.monotonic() < deadline:
+        if name in adb("shell", "ls", "-1", "/sdcard/Download").splitlines():
+            return
+        try:
+            tree = snapshot()
+        except (ET.ParseError, subprocess.SubprocessError):
+            time.sleep(.5)
+            continue
+        nodes = [n.attrib for n in tree.iter("node")]
+        chrome = [n for n in nodes if n.get("package") == "com.android.chrome"]
+        labels = {n.get(k, "").strip() for n in chrome for k in ("text", "content-desc")}
+        ids = sorted({n.get("resource-id", "").split("/")[-1] for n in nodes if n.get("resource-id")})
+        print("Download controls:", ids[:60], "exact name:", name in labels, flush=True)
+        if any(re.search(r"dangerous|unsafe|insecure|anyway|harmful|blocked|securely|malicious|overwrite|replace", label, re.I) for label in labels):
+            raise RuntimeError("Chrome warning or duplicate file: not accepting")
+        buttons = [n for n in chrome if n.get("text", "").strip().casefold() == "download"
+                   and n.get("enabled") == "true" and n.get("clickable") == "true"
+                   and n.get("resource-id", "").endswith(("/positive_button", "/button1"))]
+        if len(buttons) == 1 and name in labels:
+            print("Confirming only the named synthetic DOCX in Chrome's save dialog", flush=True)
+            tap(buttons[0])
+            return
+        time.sleep(1)
+
+
 if __name__ == "__main__":
     if sys.argv[1] == "--chrome-first-run":
         chrome_first_run()
+    elif sys.argv[1] == "--download":
+        chrome_download(sys.argv[2])
     else:
         run(sys.argv[1])
