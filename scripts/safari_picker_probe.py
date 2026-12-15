@@ -79,18 +79,38 @@ final class PickerTests: XCTestCase {
         XCTAssertTrue(link.waitForExistence(timeout: 95), "No download after formatting")
         XCTAssertFalse(pdf.exists)
         print("FKGOST_STAGE formatted")
+        XCTAssertTrue(link.isHittable, "Download link cannot be clicked")
         link.click()
         // Only the normal, site-specific synthetic download confirmation may be accepted.
         // Never answer a system permission, Apple ID, TCC or unrelated browser prompt.
-        if sheet.waitForExistence(timeout: 4) {
-            let notice = sheet.staticTexts.matching(NSPredicate(
-                format: "(label CONTAINS[c] 'download' AND label CONTAINS '127.0.0.1') OR " +
-                        "(value CONTAINS[c] 'download' AND value CONTAINS '127.0.0.1')"
-            )).firstMatch
-            XCTAssertTrue(notice.exists, "Unrecognized sheet after download click")
-            let allow = sheet.buttons["Allow"]
-            XCTAssertTrue(allow.exists && allow.isEnabled)
-            allow.click()
+        var clickedPrompt = false
+        let browserPromptKinds: [XCUIElement.ElementType] = [.sheet, .alert, .popover, .dialog]
+        let siteDownload = NSPredicate(
+            format: "(label CONTAINS[c] 'download' AND label CONTAINS '127.0.0.1') OR " +
+                    "(value CONTAINS[c] 'download' AND value CONTAINS '127.0.0.1')"
+        )
+        let promptDeadline = Date().addingTimeInterval(8)
+        while Date() < promptDeadline && !clickedPrompt {
+            for kind in browserPromptKinds {
+                let dialogs = safari.descendants(matching: kind).allElementsBoundByIndex
+                for dialog in dialogs {
+                    guard dialog.staticTexts.matching(siteDownload).firstMatch.exists else { continue }
+                    let allows = dialog.buttons.matching(identifier: "Allow")
+                    XCTAssertEqual(allows.count, 1, "Ambiguous site download confirmation")
+                    let allow = allows.firstMatch
+                    XCTAssertTrue(allow.isEnabled && allow.isHittable, "Site download confirmation unavailable")
+                    allow.click()
+                    clickedPrompt = true
+                    print("FKGOST_DOWNLOAD_PROMPT accepted-site-confirmation")
+                    break
+                }
+                if clickedPrompt { break }
+            }
+            if !clickedPrompt { Thread.sleep(forTimeInterval: 0.3) }
+        }
+        if !clickedPrompt {
+            XCTAssertFalse(sheet.exists, "Unrecognized sheet after download click")
+            print("FKGOST_DOWNLOAD_PROMPT no-recognized-site-confirmation")
         }
         print("FKGOST_STAGE download-click")
     }
@@ -295,6 +315,10 @@ def main():
         original = hashlib.sha256(source.read_bytes()).hexdigest()
         actual = downloads / (source.stem + "_fkgost-full16-next.docx")
         require(not actual.exists() and not actual.is_symlink(), "Stale file")
+        def download_names():
+            return {p.name for p in downloads.iterdir()}
+
+        existing_downloads = download_names()
         project = create_project(base, source)
         server, requests = serve(manifest)
         try:
@@ -322,6 +346,15 @@ def main():
             while time.monotonic() < deadline and not (actual.is_file() and zipfile.is_zipfile(actual)):
                 time.sleep(0.5)
             require(hashlib.sha256(source.read_bytes()).hexdigest() == original, "Input changed")
+            new_names = download_names() - existing_downloads
+            print("FKGOST_DOWNLOAD_DELTA " + json.dumps(dict(
+                new_entries=len(new_names),
+                new_docx=sum(n.lower().endswith(".docx") for n in new_names),
+                new_partial=sum(n.lower().endswith(".download") for n in new_names),
+                synthetic_nonce_matches=sum(n.startswith(source.stem) for n in new_names),
+                exact=actual.name in new_names,
+            )), flush=True)
+            require(actual.name in new_names, "Expected physical download not found among new entries")
             verify_download(source, actual)
             pinned()
             summary = dict(scope="macOS Safari DOCX-only smoke, not release approval",
