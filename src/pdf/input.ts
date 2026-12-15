@@ -564,6 +564,7 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
   let imageBytesLeft = 20 * 1024 * 1024;
   let tables = 0;
   let keptContents = false;
+  let firstPageProjectionMismatch=false;
   try {
     if (doc.numPages > 60) throw new Error('Сейчас поддерживается до 60 страниц PDF. Разделите файл на части.');
     // The catalog can contain files even when every page has zero annotations.
@@ -750,6 +751,12 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
           if ((!contents && remaining.some(line => line.columnGap)) || hasStaggeredColumns(remaining, viewport.width)) throw reject();
           if (tagged) {
             const expected = tagged.find(t=>'rows' in t);
+            if (import.meta.env.VITE_ENABLE_PDF_DEMO==='1' && number===1 && !mixed && doc.numPages>1 && doc.numPages<=8 && grids.length===1 && ordered.length===1
+                && expected && 'rows' in expected && expected.rows.length>ordered[0].block.rows.length) {
+              // Candidate only; a per-leaf PDF.js projection can contain
+              // empty placeholders for a single genuinely global table.
+              firstPageProjectionMismatch=true;
+            }
             if (!expected || !('rows' in expected) || grids.length !== 1 ||
                 JSON.stringify(ordered[0].block.rows) !== JSON.stringify(expected.rows)) throw reject();
             const before = tagged.indexOf(expected);
@@ -784,6 +791,22 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
       progress(number, doc.numPages);
     }
     return { file: await makeWord(file.name, pages), pages: pages.length, images, tables, keptContents };
+  } catch (original) {
+    if (import.meta.env.VITE_ENABLE_PDF_DEMO==='1' && firstPageProjectionMismatch && !preservePages && file.size<=512*1024) {
+      signal.throwIfAborted();
+      try {
+        const {proveLongWriterTable}=await import('./long-writer-table');
+        const p=await proveLongWriterTable(doc,signal,progress);
+        const para=(label:string):Paragraph=>({label,heading:0,centered:false,bold:false});
+        const logical:Page={paragraphs:[...p.before.map(para),{rows:p.rows},...p.after.map(para)],width:p.width,height:p.height};
+        return {file:await makeWord(file.name,[logical]),pages:doc.numPages,images:0,tables:1,keptContents:false};
+      } catch (proofError) {
+        // No partial document and no weaker retry on ambiguous input.
+        signal.throwIfAborted();
+        if(import.meta.env.VITE_FKGOST_WRITER_QA==='1')console.warn('WRITER_MULTI_HOLD',String(proofError));
+      }
+    }
+    throw original;
   } finally {
     await close();
   }
