@@ -6,15 +6,18 @@ permissions:
   contents: read
 jobs:
   safari-pdf-demo:
-    if: github.event_name == 'push' && github.repository == 'fktwelve/gost' && github.ref == 'refs/heads/review/safari-pdf-demo-cfc6022' && !github.event.deleted
+    if: >-
+      github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
+      github.ref == 'refs/heads/review/safari-pdf-demo-cfc6022' && !github.event.deleted
     runs-on: macos-15-intel
     timeout-minutes: 16
     env:
       VITE_ENABLE_PDF_DEMO: '1'
       VITE_ENABLE_PDF_PREVIEW: '0'
-      FKGOST_RUNNER_ENVIRONMENT: ${{ runner.environment }}
     steps:
       - name: Require stock GitHub-hosted Intel Mac with XCTest
+        env:
+          FKGOST_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           test "$FKGOST_RUNNER_ENVIRONMENT" = github-hosted
           test "$(uname -m)" = x86_64
@@ -52,6 +55,8 @@ jobs:
           npm run build
           python -m scripts.pages_artifact record "$RUNNER_TEMP/safari-demo-pages.json" --release-mode pdf-demo
       - name: Use native picker for PDF, verify physical DOCX and rotation refusal
+        env:
+          FKGOST_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         working-directory: candidate
         run: |
           python -m scripts.safari_pdf_demo_probe --manifest "$RUNNER_TEMP/safari-demo-pages.json" --out "$RUNNER_TEMP/safari-demo"
