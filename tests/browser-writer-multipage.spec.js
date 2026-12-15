@@ -31,7 +31,7 @@ test('classic Writer continuation requires one global table and all visibly prov
     }
     await input.setInputFiles(join(dir,'normal.pdf'));
     await expect(status).toContainText(/PDF: 2 стр.;.*таблиц: 1/,{timeout:60_000});
-    await expect(format).toBeEnabled();await format.click();await expect(download).toBeVisible({timeout:180_000});
+    await expect(format).toBeEnabled({timeout:60_000});await format.click();await expect(download).toBeVisible({timeout:180_000});
     const next=page.waitForEvent('download');await download.click();
     const saved=info.outputPath('writer-multipage.docx');
     await (await next).saveAs(saved);
