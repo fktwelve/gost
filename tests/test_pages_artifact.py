@@ -98,3 +98,121 @@ class ArtifactBindingTests(unittest.TestCase):
                 index.write_text(unexpected, encoding="utf-8")
                 with self.subTest(index=unexpected), self.assertRaises(ValueError):
                     assert_docx_only_artifact(root)
+
+
+class WriterSubstitutionTests(unittest.TestCase):
+    def setUp(self):
+        from scripts.writer_release_proof import POLICY
+        self.identity = {"core_sha256": "a"*64, "pages_sha256": "b"*64}
+        self.fields = ("python_full_suite", "docx_private_corpus", "docx_repeat", "docx_render",
+                       "safari_browser", "production_build", "browser_engine", "synthetic_matrix",
+                       "visual_review", "android_chrome", "docx_only_browser")
+        self.evidence = self.identity | dict.fromkeys(self.fields, "PASS") | {
+            "release_mode": "docx-only", "pdf_enabled": False, "pdf_full_acceptance": "NOT RUN",
+            "unique_inputs": 30, "expected_unique_inputs": 30, "synthetic_operations": 1000,
+            "docx_compatibility": POLICY, "word_native": "NOT RUN"}
+        self.ready = self.identity | {
+            "release_mode": "docx-only", "ready": True, "pdf_ready": False,
+            "blockers": [], "docx_compatibility": POLICY}
+        self.proof = self.identity | {
+            "policy": POLICY, "status": "PASS", "word_native": "NOT RUN", "mocked": False,
+            "backend": "LibreOffice Writer via UNO", "renderer": "Writer PDF export",
+            "browser": "Chromium", "uno_page_counts": [4, 3], "rendered_page_counts": [4, 3],
+            "toc_exact_targets": 2, "verified_title_pages": 2, "writer_version": "LibreOffice 26.8.0.3",
+            "digests": dict(zip(("input_docx", "with_toc_docx", "without_toc_docx",
+                                 "with_toc_pdf", "without_toc_pdf"), (x*64 for x in "cdef0")))}
+
+    def test_exact_fresh_writer_without_mutating_word_status(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        stdout = StringIO()
+        count = []
+        def verify():
+            count.append(True)
+            return self.proof
+        with redirect_stdout(stdout):
+            require_docx_only_approval(self.identity, self.evidence, self.ready, fresh_writer=verify)
+        self.assertEqual(self.evidence["word_native"], "NOT RUN")
+        self.assertIn('"word_native": "NOT RUN"', stdout.getvalue())
+        self.assertEqual(count, [True])
+
+    def test_old_external_or_missing_receipt_not_accepted(self):
+        evidence = self.evidence | {"writer_receipt": self.proof}
+        with self.assertRaisesRegex(ValueError, "fresh_writer_proof_required"):
+            require_docx_only_approval(self.identity, evidence, self.ready)
+
+    def test_wrong_version_mocked_proof_and_partial_identity_are_blocked(self):
+        for bad in (None, {}, self.proof | {"writer_version": ""},
+                    self.proof | {"writer_version": "Mock Writer"},
+                    self.proof | {"writer_version": "LibreOffice 26"},
+                    self.proof | {"mocked": True},
+                    self.proof | {"backend": "Fake UNO"},
+                    self.proof | {"renderer": "Web preview"},
+                    self.proof | {"core_sha256": None},
+                    self.proof | {"core_sha256": "c" * 64},
+                    self.proof | {"pages_sha256": "d" * 64},
+                    self.proof | {"word_native": "PASS"},
+                    self.proof | {"uno_page_counts": [4,2]},
+                    self.proof | {"rendered_page_counts": [4,2]},
+                    self.proof | {"toc_exact_targets": 1},
+                    self.proof | {"digests": {"with_toc_pdf": "d"*64}},
+                    self.proof | {"digests": self.proof["digests"] | {"with_toc_pdf": "unknown"}}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "invalid_writer_proof"):
+                require_docx_only_approval(self.identity, self.evidence, self.ready, fresh_writer=lambda: bad)
+
+    def test_fresh_writer_never_overrides_other_checks_or_missing_authorization(self):
+        def forbidden():
+            self.fail("Writer ran despite an unapproved mode or independent blocker")
+        for field in self.fields:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                require_docx_only_approval(self.identity, self.evidence | {field: "REVIEW"},
+                                           self.ready, fresh_writer=forbidden)
+        for override in ({"pdf_enabled": True}, {"synthetic_operations": 999}, {"unique_inputs": 29},
+                         {"pages_sha256": "stale"}, {"docx_compatibility": "old"},
+                         {"word_native": "PASS"}, {"word_native": "FAILED"}):
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                require_docx_only_approval(self.identity, self.evidence | override,
+                                           self.ready, fresh_writer=forbidden)
+        for change in ({"ready": False}, {"pdf_ready": True}, {"blockers": ["corpus"]},
+                       {"release_mode": "pdf-demo"}, {"docx_compatibility": None},
+                       {"core_sha256": "stale"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                require_docx_only_approval(self.identity, self.evidence, self.ready | change,
+                                           fresh_writer=forbidden)
+        unapproved = {k:v for k,v in self.ready.items() if k != "docx_compatibility"}
+        with self.assertRaisesRegex(ValueError,"writer_policy_not_approved"):
+            require_docx_only_approval(self.identity, self.evidence, unapproved, fresh_writer=forbidden)
+
+    def test_pdf_gate_still_requires_native_word_and_existing_word_path_is_unchanged(self):
+        pdf = self.evidence | {"pdf_enabled": True, "pdf_demo_browser": "PASS",
+                               "pdf_full_acceptance": "PASS", "writer_receipt": self.proof}
+        with self.assertRaisesRegex(ValueError, "word_native"):
+            require_approval(self.identity, pdf, self.ready | {"pdf_ready": True})
+        word = {k:v for k,v in self.evidence.items() if k != "docx_compatibility"}
+        ready = {k:v for k,v in self.ready.items() if k != "docx_compatibility"}
+        require_docx_only_approval(self.identity, word | {"word_native": "PASS"}, ready)
+
+    def test_deploy_handoff_rejects_replaced_or_missing_receipt_and_does_not_run_writer(self):
+        import hashlib
+        import json
+        from scripts.writer_release_proof import check_handoff
+        with tempfile.TemporaryDirectory() as tmp:
+            receipt = Path(tmp)/"writer.json"
+            data = json.dumps(self.proof).encode()
+            sha = hashlib.sha256(data).hexdigest()
+            with self.assertRaisesRegex(ValueError, "Missing immutable"):
+                check_handoff(receipt, sha, self.evidence, self.ready)
+            receipt.write_bytes(data)
+            check_handoff(receipt, sha, self.evidence, self.ready)
+            with self.assertRaisesRegex(ValueError, "does not prove"):
+                check_handoff(receipt, sha, self.evidence | {"pages_sha256": "e"*64}, self.ready)
+            with self.assertRaisesRegex(ValueError, "not approved"):
+                check_handoff(receipt, sha, self.evidence, self.ready | {"pdf_ready": True})
+            receipt.write_bytes(data+b" ")
+            with self.assertRaisesRegex(ValueError, "changed after validation"):
+                check_handoff(receipt, sha, self.evidence, self.ready)
+            word = {k:v for k,v in self.evidence.items() if k != "docx_compatibility"}
+            ready = {k:v for k,v in self.ready.items() if k != "docx_compatibility"}
+            with self.assertRaisesRegex(ValueError,"Unexpected Writer proof"):
+                check_handoff(receipt, "", word | {"word_native": "PASS"}, ready)
+            check_handoff(Path(tmp)/"no-receipt.json", "", word | {"word_native": "PASS"}, ready)

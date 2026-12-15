@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .audit_release import RELEASE_FILES, ROOT, audit_dist
 from .release_gate import core_hash, evaluate
+from .writer_release_proof import POLICY as WRITER_POLICY, valid_proof
 
 
 def inventory(folder: Path) -> dict:
@@ -79,7 +80,7 @@ def assert_docx_only_artifact(folder: Path) -> None:
         raise ValueError("PDF demo or preview is enabled or the DOCX-only build cannot be identified")
 
 
-def require_docx_only_approval(actual: dict, evidence: dict, readiness: dict) -> None:
+def require_docx_only_approval(actual: dict, evidence: dict, readiness: dict, *, fresh_writer=None) -> dict | None:
     """Separate consent and evidence for a PDF-disabled artifact, not a demo bypass."""
     result = evaluate(evidence, actual["core_sha256"])
     blockers = list(result["blockers"])
@@ -100,8 +101,28 @@ def require_docx_only_approval(actual: dict, evidence: dict, readiness: dict) ->
     for key in ("core_sha256", "pages_sha256"):
         if evidence.get(key) != actual[key] or readiness.get(key) != actual[key]:
             blockers.append(key)
+    # Only the expressly approved DOCX-only choice can replace the native
+    # Word blocker. The generic/PDF gate never uses this alternative.
+    proof = None
+    policies = (evidence.get("docx_compatibility"), readiness.get("docx_compatibility"))
+    writer_allowed = (policies == (WRITER_POLICY, WRITER_POLICY)
+                      and evidence.get("word_native") == "NOT RUN")
+    if any("docx_compatibility" in data for data in (evidence, readiness)) and not writer_allowed:
+        blockers.append("writer_policy_not_approved")
+    if writer_allowed:
+        blockers.remove("word_native")
+        if not blockers:
+            if fresh_writer is None:
+                blockers.append("fresh_writer_proof_required")
+            else:
+                proof = fresh_writer()
+                if not valid_proof(proof, actual):
+                    blockers.append("invalid_writer_proof")
+                else:
+                    print("Writer compatibility proof " + json.dumps(proof, sort_keys=True))
     if blockers:
         raise ValueError("Release blocked (DOCX-only): " + ", ".join(blockers))
+    return proof
 
 
 def main():
@@ -109,7 +130,12 @@ def main():
     parser.add_argument("action", choices=("record", "check", "publish"))
     parser.add_argument("manifest", type=Path)
     parser.add_argument("--release-mode", choices=RELEASE_FILES, default="pdf-demo")
+    parser.add_argument("--writer-proof-out", type=Path, help="Record a fresh validate-job receipt; never an input")
     args = parser.parse_args()
+    if args.writer_proof_out and (args.action != "publish" or args.release_mode != "docx-only"):
+        parser.error("--writer-proof-out is for DOCX-only publication validation")
+    if args.writer_proof_out and (args.writer_proof_out.exists() or args.writer_proof_out.is_symlink()):
+        parser.error("Use a new Writer proof path")
     audit_dist()
     actual = inventory(ROOT / "dist") | {"core_sha256": core_hash()}
     if args.release_mode == "docx-only":
@@ -128,7 +154,11 @@ def main():
         try:
             evidence, readiness = map(load, RELEASE_FILES[args.release_mode])
             if args.release_mode == "docx-only":
-                require_docx_only_approval(actual, evidence, readiness)
+                from .writer_release_proof import collect
+                proof = require_docx_only_approval(actual, evidence, readiness, fresh_writer=lambda: collect(actual, ROOT))
+                if proof and args.writer_proof_out:
+                    with args.writer_proof_out.open("x", encoding="utf-8") as file:
+                        file.write(json.dumps(proof, sort_keys=True) + "\n")
             else:
                 require_approval(actual, evidence, readiness)
         except ValueError as exc:

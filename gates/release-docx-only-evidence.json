@@ -18,5 +18,6 @@
   "pdf_full_acceptance": "NOT RUN",
   "docx_only_browser": "NOT RUN",
   "visual_review": "NOT RUN",
-  "android_chrome": "NOT RUN"
+  "android_chrome": "NOT RUN",
+  "docx_compatibility": "libreoffice-writer-uno-render-v1"
 }

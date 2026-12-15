@@ -15,9 +15,10 @@
     "synthetic_matrix",
     "synthetic_operations",
     "visual_review",
-    "word_native"
+    "writer_compatibility"
   ],
   "core_sha256": null,
   "pages_sha256": null,
-  "pdf_ready": false
+  "pdf_ready": false,
+  "docx_compatibility": "libreoffice-writer-uno-render-v1"
 }
