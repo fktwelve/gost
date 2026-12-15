@@ -364,8 +364,16 @@ jobs:
           npm run build
           case "$GITHUB_EVENT_NAME:$GITHUB_REPOSITORY:$GITHUB_REF" in
             push:fktwelve/gost:refs/heads/review/docx-ba8440d)
-              pages="ba8440df5efb4c8e5a3ab463ad4bbd912564c7f5b8115a7b67671daa958831d7"
-              core="b6582ecb9e748d61dc03a8d900b5c4d7ef02e8cdb631387f113ff3149a5396e9"
+              read -r pages core < <(python -I - "$GITHUB_REF" <<'PYTHON'
+          import json, re, sys
+          from pathlib import Path
+          pin = json.loads(Path("gates/browser-review-pin.json").read_text(encoding="utf-8"))
+          values = [pin["pages_sha256"], pin["core_sha256"]]
+          if pin["branch"] != sys.argv[1] or not all(re.fullmatch(r"[0-9a-f]{64}", v) for v in values):
+              raise SystemExit("Unexpected Android QA pin")
+          print(*values)
+          PYTHON
+          )
               ;;
             push:fktwelve/gost:refs/heads/review/docx-9098709)
               pages="90987090108f1253bdb6d8b396ecd5f8b3e1338cf7ad607d0cfa0b45766f40c1"

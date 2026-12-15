@@ -19,10 +19,10 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import zipfile
 
-PAGES = "ba8440df5efb4c8e5a3ab463ad4bbd912564c7f5b8115a7b67671daa958831d7"
-CORE = "b6582ecb9e748d61dc03a8d900b5c4d7ef02e8cdb631387f113ff3149a5396e9"
-BRANCH = "refs/heads/review/docx-ba8440d"
 ROOT = Path(__file__).resolve().parents[1]
+PIN = json.loads((ROOT / "gates/browser-review-pin.json").read_text(encoding="utf-8"))
+PAGES, CORE, BRANCH = (PIN["pages_sha256"], PIN["core_sha256"], PIN["branch"])
+assert re.fullmatch(r"[a-f0-9]{64}", PAGES) and re.fullmatch(r"[a-f0-9]{64}", CORE)
 UI_TEST = r'''
 import Foundation
 import XCTest
