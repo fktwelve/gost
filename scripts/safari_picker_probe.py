@@ -92,10 +92,6 @@ final class PickerTests: XCTestCase {
             XCTAssertTrue(allow.exists && allow.isEnabled)
             allow.click()
         }
-        try Data(input.lastPathComponent.utf8).write(
-            to: input.deletingLastPathComponent().appendingPathComponent("clicked.txt"),
-            options: .withoutOverwriting
-        )
         print("FKGOST_STAGE download-click")
     }
 }
@@ -307,8 +303,18 @@ def main():
             command = ["xcodebuild", "test", "-project", str(project), "-scheme", "Picker",
                        "-destination", "platform=macOS,arch=x86_64", "-derivedDataPath", str(base / "Build"),
                        "-parallel-testing-enabled", "NO", "-only-testing:PickerTests/PickerTests/testRealInput"]
-            subprocess.run(command, cwd=base, check=True, timeout=360)
-            require((base / "clicked.txt").read_text() == source.name, "Real picker test not executed")
+            # The XCUITest runner sandbox does not permit a second process to
+            # create a marker file next to the fixture. Use normal XCTest logs,
+            # then independently require the physical download and its content.
+            ui = subprocess.run(command, cwd=base, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace", timeout=360)
+            print(ui.stdout, end="", flush=True)
+            ui.check_returncode()
+            stages = [line.strip().removeprefix("FKGOST_STAGE ")
+                      for line in ui.stdout.splitlines()
+                      if line.strip().startswith("FKGOST_STAGE ")]
+            require(stages == ["launch", "open-panel", "selected", "formatted", "download-click"],
+                    "Real picker stages missing, duplicated or out of order")
             require("/gost/index.html" in requests and
                     any(p.endswith(".wasm") for p in requests) and
                     any(p.startswith("/gost/assets/worker-") for p in requests), "Missing Safari asset proof")
@@ -325,6 +331,7 @@ def main():
                            safari=version, route="XCUIApplication/NSOpenPanel",
                            pages_sha256=PAGES, core_sha256=CORE, synthetic_input_sha256=original,
                            native_docx_picker=True, physical_download=True, semantic_cpython_parity=True,
+                           native_stage_marks=stages,
                            independent_docx_validator=True,
                            output_sha256=hashlib.sha256(actual.read_bytes()).hexdigest())
             print(json.dumps(summary))
