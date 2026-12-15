@@ -87,25 +87,55 @@ def exercise_inputs(js, load, file_input, absent_pdf_controls, source, pdf_path,
     docx_accept = ".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
     def choose(path, selector):
-        # The app resets the file input during change. Retain the native event first.
+        # The app clears its input on change. Capture the selected File first.
+        # Keep a DOM receipt, not a mutable JS global across WebDriver calls.
         js("""
           const el = document.querySelector(arguments[0]);
-          window.__qaSelection = null;
+          const root = document.documentElement;
+          delete root.dataset.qaNativeChange;
           el.addEventListener('change', ev => {
             const file = el.files[0];
-            const observed = window.__qaSelection = {trusted:ev.isTrusted, name:file.name};
-            file.arrayBuffer().then(buf => { observed.bytes = Array.from(new Uint8Array(buf)); });
+            const observed = {trusted:ev.isTrusted, name:file?.name, count:el.files.length};
+            const record = () => { root.dataset.qaNativeChange = JSON.stringify(observed); };
+            record();
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onloadend = () => {
+              if (reader.error || !reader.result) observed.failure = reader.error?.name || 'empty result';
+              else observed.bytes = Array.from(new Uint8Array(reader.result));
+              record();
+            };
+            reader.readAsArrayBuffer(file);
           }, {capture:true, once:true, passive:true});
         """, selector)
         try:
             file_input(path, selector)
         except InvalidFileChoice:
-            require(js("return window.__qaSelection === null;"), "Driver rejected a selection after change")
+            require(js("""
+              return !document.documentElement.dataset.qaNativeChange &&
+                document.querySelector(arguments[0]).files.length === 0;
+            """, selector), "Driver rejected a selection after change")
             return False
-        observed = wait_for(lambda: js("return window.__qaSelection?.bytes ? window.__qaSelection : null;"),
-                            10, "trusted file selection")
-        require(observed["trusted"] is True and observed["name"] == path.name and
-                bytes(observed["bytes"]) == path.read_bytes(), "Native selection did not match the fixture")
+
+        def receipt():
+            raw = js("return document.documentElement.dataset.qaNativeChange || null;")
+            if not raw:
+                return None
+            event = json.loads(raw)
+            require(event["trusted"] is True and event["count"] == 1 and event.get("name") == path.name,
+                    f"Untrusted or unexpected file change on {selector}")
+            require(not event.get("failure"), f"FileReader failed on {selector}: {event.get('failure')}")
+            return event if "bytes" in event else None
+
+        try:
+            observed = wait_for(receipt, 10, f"trusted file selection on {selector}")
+        except RuntimeError:
+            print("Selection state:", selector, js("""
+              return {files:document.querySelector(arguments[0])?.files.length,
+                      change:!!document.documentElement.dataset.qaNativeChange};
+            """, selector), flush=True)
+            raise
+        require(bytes(observed["bytes"]) == path.read_bytes(), "Native selection did not match the fixture")
         return True
 
     def fresh_negative():
@@ -119,9 +149,14 @@ def exercise_inputs(js, load, file_input, absent_pdf_controls, source, pdf_path,
         # Disposable sibling outside the product form. Never change its actual accept filter.
         js("""
           const probe = document.createElement('input');
-          probe.type = 'file'; probe.className = 'assistive';
+          probe.type = 'file';
           probe.id = 'qa-native-probe'; probe.accept = arguments[0];
-          document.body.append(probe);
+          document.body.prepend(probe);
+          probe.scrollIntoView({block:'center'});
+          probe.focus();
+          const rect = probe.getBoundingClientRect();
+          if (rect.width <= 1 || rect.height <= 1 || getComputedStyle(probe).clip !== 'auto')
+            throw Error('Disposable file input is not visible');
         """, accept)
 
     def transfer(kind):
@@ -155,24 +190,35 @@ def exercise_inputs(js, load, file_input, absent_pdf_controls, source, pdf_path,
         require(not actual.exists() and not any(actual.parent.glob(pdf_path.stem + "*")) and
                 absent_pdf_controls(), "Unexpected download or PDF control after refusal")
 
-    fresh_negative()
-    direct = choose(pdf_path, target)
-    if not direct:
-        # Some Apple WebDriver versions enforce accept before change. Establish
-        # this with opposite native control outcomes for identical PDF bytes.
-        require(js("return !document.querySelector('.error,a[download],.file-summary');"),
-                "Picker claimed rejection after modifying app state")
-        add_probe(docx_accept)
-        require(not choose(pdf_path, probe), "PDF choice failed only on the app's input")
-        js("document.getElementById('qa-native-probe').remove();")
-        transfer("change")
-    check_refusal()
-    fresh_negative()
-    transfer("drop")
-    check_refusal()
+    pdf_error = None
+    route = None
+    try:
+        fresh_negative()
+        direct = choose(pdf_path, target)
+        if not direct:
+            # Some Apple WebDriver versions enforce accept before change. Establish
+            # this with opposite native control outcomes for identical PDF bytes.
+            require(js("return !document.querySelector('.error,a[download],.file-summary');"),
+                    "Picker claimed rejection after modifying app state")
+            add_probe(docx_accept)
+            require(not choose(pdf_path, probe), "PDF choice failed only on the app's input")
+            js("document.getElementById('qa-native-probe').remove();")
+            fresh_negative()  # Discard both refused native selections before the positive control.
+            transfer("change")
+        check_refusal()
+        fresh_negative()
+        transfer("drop")
+        check_refusal()
+        route = "native-change" if direct else "native-filter-confirmed-and-forced-change"
+    except Exception as exc:
+        # Keep the error fatal, but diagnose DOCX independently on a fresh page.
+        print("PDF-off stage failed:", exc, flush=True)
+        pdf_error = exc
+    require(not actual.exists() and not actual.is_symlink() and not any(actual.parent.glob(pdf_path.stem + "*")),
+            "Unexpected physical download before the DOCX control")
     load()
     require(choose(source, target), "Native DOCX selection failed")
-    return "native-change" if direct else "native-filter-confirmed-and-forced-change"
+    return route, pdf_error
 
 
 def main():
@@ -251,7 +297,8 @@ def main():
                 !document.querySelector('#word-file').accept.toLowerCase().includes('.pdf');
             """)
 
-        pdf_route = exercise_inputs(js, load, file_input, absent_pdf_controls, source, pdf_path, actual)
+        pdf_route, pdf_error = exercise_inputs(js, load, file_input, absent_pdf_controls, source, pdf_path, actual)
+        print("Native DOCX selection and exact bytes verified", flush=True)
         wait_for(lambda: js("""
           return Array.from(document.querySelectorAll('button'))
             .some(b=>b.textContent.trim()==='Оформить документ' && !b.disabled)
@@ -275,7 +322,7 @@ def main():
             [sys.executable, "-m", "engine_py.fkgost.cli", "validate", str(source), str(proof)],
             check=True, capture_output=True, text=True)
         require(json.loads(checked.stdout).get("status") == "PASS", "Independent DOCX validator did not pass")
-        evidence = {"status": "PASS", "scope": "review QA; not release approval",
+        evidence = {"scope": "review QA; not release approval",
                     "candidate_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                     "workflow_run_id": os.environ["GITHUB_RUN_ID"],
                     "workflow_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
@@ -285,10 +332,13 @@ def main():
                     "native_docx_selection_bytes_verified": True,
                     "real_docx_upload": True, "actual_physical_download": True,
                     "docx_semantic_cpython_parity": True, "independent_docx_validator": True,
-                    "pdf_picker_route": pdf_route, "pdf_drop_refused": True,
-                    "pdf_sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
-                    "real_pdf_upload_refused_under_pdf_demo_hash": True,
                     "download_sha256": hashlib.sha256(proof.read_bytes()).hexdigest()}
+        if pdf_error is not None or not pdf_route:
+            print(json.dumps({**evidence, "status": "HOLD", "scope": "DOCX stage only; PDF-off incomplete"}), flush=True)
+            raise RuntimeError("Safari QA incomplete: the PDF-off stage failed") from pdf_error
+        evidence.update({"status": "PASS", "pdf_picker_route": pdf_route, "pdf_drop_refused": True,
+                         "pdf_sha256": hashlib.sha256(pdf_path.read_bytes()).hexdigest(),
+                         "real_pdf_upload_refused_under_pdf_demo_hash": True})
         (out / "evidence.json").write_text(json.dumps(evidence, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(evidence))
     finally:
