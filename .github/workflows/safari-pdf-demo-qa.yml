@@ -1,0 +1,67 @@
+name: FKGOST native Safari PDF demo (QA only)
+on:
+  push:
+    branches: ['review/safari-pdf-demo-cfc6022']
+permissions:
+  contents: read
+jobs:
+  safari-pdf-demo:
+    if: github.event_name == 'push' && github.repository == 'fktwelve/gost' && github.ref == 'refs/heads/review/safari-pdf-demo-cfc6022' && !github.event.deleted
+    runs-on: macos-15-intel
+    timeout-minutes: 16
+    env:
+      VITE_ENABLE_PDF_DEMO: '1'
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      FKGOST_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+    steps:
+      - name: Require stock GitHub-hosted Intel Mac with XCTest
+        run: |
+          test "$FKGOST_RUNNER_ENVIRONMENT" = github-hosted
+          test "$(uname -m)" = x86_64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          /usr/bin/automationmodetool 2>&1 | grep -F 'DOES NOT REQUIRE'
+          xcodebuild -version
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: qa-harness
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cfc60222859d57e17a0512216fdd21705162f10c
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and freeze exact candidate
+        working-directory: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = cfc60222859d57e17a0512216fdd21705162f10c
+          patch="$GITHUB_WORKSPACE/qa-harness/qa/safari-pdf-demo-qa-only.patch"
+          echo "8bf25b09c502fd324c136d9abe73e8a2bd686de830eb2384f2d2b57afcca9bc9  $patch" | shasum -a 256 -c
+          git apply --check "$patch"
+          git apply "$patch"
+          python -m pip install -r requirements-pdf.txt
+          npm ci
+          npm run build
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/safari-demo-pages.json" --release-mode pdf-demo
+      - name: Use native picker for PDF, verify physical DOCX and rotation refusal
+        working-directory: candidate
+        run: |
+          python -m scripts.safari_pdf_demo_probe --manifest "$RUNNER_TEMP/safari-demo-pages.json" --out "$RUNNER_TEMP/safari-demo"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/safari-demo-pages.json" --release-mode pdf-demo
+          test -s "$RUNNER_TEMP/safari-demo/pdf-demo-smoke.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-native-safari-pdf-demo-qa-only
+          path: |
+            ${{ runner.temp }}/safari-demo-pages.json
+            ${{ runner.temp }}/safari-demo/pdf-demo-smoke.json
+          if-no-files-found: warn

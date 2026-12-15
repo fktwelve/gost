@@ -1,0 +1,318 @@
+--- a/scripts/safari_picker_probe.py
++++ b/scripts/safari_picker_probe.py
+@@ -123,13 +123,13 @@
+         raise RuntimeError(reason)
+ 
+ 
+-def create_project(base, source):
++def create_project(base, source, swift_test=UI_TEST):
+     """Build a throwaway macOS test host and one XCUITest with a shared scheme."""
+     require(re.fullmatch(r"/[a-zA-Z0-9._/-]+", str(source)), "Unsafe fixture path")
+     path = base / "Picker.xcodeproj"
+     scheme = path / "xcshareddata/xcschemes"
+     scheme.mkdir(parents=True)
+-    (base / "PickerTests.swift").write_text(UI_TEST.replace("__FIXTURE__", json.dumps(str(source))))
++    (base / "PickerTests.swift").write_text(swift_test.replace("__FIXTURE__", json.dumps(str(source))))
+     (base / "main.swift").write_text("import AppKit\nNSApplication.shared.run()\n")
+     objects = {}
+ 
+--- /dev/null
++++ b/scripts/safari_pdf_demo_probe.py
+@@ -0,0 +1,297 @@
++"""QA-only native Safari PDF-demo probe for a frozen two-tab artifact.
++
++This file replaces no release gate. It runs only in an explicitly isolated
++GitHub-hosted Intel Mac test session. No fixture is served over HTTP.
++"""
++import argparse
++import hashlib
++import json
++import os
++from pathlib import Path
++import platform
++import subprocess
++import sys
++import tempfile
++import time
++from zipfile import ZipFile
++
++import fitz
++from docx import Document
++from scripts.pages_artifact import inventory, core_hash, audit_dist
++from scripts.safari_picker_probe import ROOT, create_project, require, serve, shell
++
++COMMIT = "cfc60222859d57e17a0512216fdd21705162f10c"
++PAGES = "f6ff72a635ea951c07801435a3062fb017233a51f0e9d3e0c5832aaa5ace2903"
++CORE = "09e506ff719de1d962229ca4efdff885144c2f025f39eb461b02dbf499f78d2e"
++BODY = "Safari PDF control: reference 004217."
++CELLS = [["Parameter", "Value"], ["Setpoint", "-00.125"], ["Trace code", "004217"]]
++STAGES = ["ready", "native-valid-panel", "valid-selected", "formatted", "download-click",
++          "cleared", "native-rotated-panel", "rotation-refused", "no-output"]
++
++UI_PDF = r'''
++import Foundation
++import XCTest
++
++final class PickerTests: XCTestCase {
++    @MainActor
++    func testRealInput() throws {
++        continueAfterFailure = false
++        let valid = URL(fileURLWithPath: __FIXTURE__)
++        let rotated = valid.deletingLastPathComponent().appendingPathComponent("rotated-" + valid.lastPathComponent)
++        let safari = XCUIApplication(bundleIdentifier: "com.apple.Safari")
++        safari.activate()
++        XCTAssertTrue(safari.wait(for: .runningForeground, timeout: 20))
++
++        func named(_ kind: XCUIElement.ElementType, _ text: String) -> XCUIElement {
++            return safari.descendants(matching: kind).matching(NSPredicate(
++                format: "label == %@ OR title == %@ OR identifier == %@ OR value == %@", text, text, text, text
++            )).firstMatch
++        }
++        func prefix(_ value: String) -> XCUIElement {
++            return safari.staticTexts.matching(NSPredicate(
++                format: "label BEGINSWITH %@ OR value BEGINSWITH %@", value, value
++            )).firstMatch
++        }
++
++        let choose = named(.button, "Выбрать файл")
++        let format = named(.button, "Оформить документ")
++        let remove = named(.button, "Убрать")
++        let link = named(.link, "Скачать DOCX")
++        let error = prefix("Страница 2: сложная структура PDF.")
++        let imported = prefix("PDF: 1 стр.; редактируемых таблиц: 1; рисунков: 0.")
++        let sheet = safari.sheets.firstMatch
++
++        func pick(_ file: URL, _ stage: String) {
++            XCTAssertTrue(choose.waitForExistence(timeout: 20) && choose.isHittable)
++            XCTAssertFalse(sheet.exists)
++            choose.click()
++            XCTAssertTrue(sheet.waitForExistence(timeout: 10), "Expected native NSOpenPanel")
++            print("FKGOST_PDF_STAGE " + stage)
++            safari.typeKey("g", modifierFlags: [.command, .shift])
++            Thread.sleep(forTimeInterval: 0.8)
++            safari.typeText(file.path)
++            Thread.sleep(forTimeInterval: 0.9)
++            safari.typeKey(.return, modifierFlags: [])
++            Thread.sleep(forTimeInterval: 1.3)
++            if sheet.exists {
++                let open = sheet.buttons.matching(NSPredicate(
++                    format: "title IN {'Choose', 'Open', 'Upload'} OR label IN {'Choose', 'Open', 'Upload'}"
++                )).firstMatch
++                // Filtering in NSOpenPanel is not an application refusal.
++                XCTAssertTrue(open.waitForExistence(timeout: 5) && open.isEnabled && open.isHittable,
++                              "System picker did not select the synthetic PDF")
++                open.click()
++            }
++            let closed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: sheet)
++            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed)
++        }
++
++        XCTAssertTrue(choose.waitForExistence(timeout: 25))
++        XCTAssertTrue(format.waitForExistence(timeout: 10) && !format.isEnabled)
++        XCTAssertFalse(link.exists || error.exists || imported.exists || sheet.exists)
++        print("FKGOST_PDF_STAGE ready")
++        pick(valid, "native-valid-panel")
++        XCTAssertTrue(imported.waitForExistence(timeout: 55), "PDF table-import summary missing")
++        XCTAssertTrue(named(.staticText, valid.lastPathComponent).waitForExistence(timeout: 10))
++        let ready = XCTNSPredicateExpectation(predicate: NSPredicate(format: "enabled == true"), object: format)
++        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 95), .completed)
++        XCTAssertFalse(link.exists || error.exists)
++        print("FKGOST_PDF_STAGE valid-selected")
++        format.click()
++        XCTAssertTrue(link.waitForExistence(timeout: 95) && link.isHittable)
++        print("FKGOST_PDF_STAGE formatted")
++        link.click()
++
++        let browserPromptKinds: [XCUIElement.ElementType] = [.sheet, .alert, .popover, .dialog]
++        let siteDownload = NSPredicate(
++            format: "(label CONTAINS[c] 'download' AND label CONTAINS '127.0.0.1') OR " +
++                    "(value CONTAINS[c] 'download' AND value CONTAINS '127.0.0.1')"
++        )
++        var clickedPrompt = false
++        let promptDeadline = Date().addingTimeInterval(8)
++        while Date() < promptDeadline && !clickedPrompt {
++            for kind in browserPromptKinds {
++                for dialog in safari.descendants(matching: kind).allElementsBoundByIndex {
++                    guard dialog.staticTexts.matching(siteDownload).firstMatch.exists else { continue }
++                    let allows = dialog.buttons.matching(identifier: "Allow")
++                    XCTAssertEqual(allows.count, 1, "Ambiguous synthetic site download confirmation")
++                    let allow = allows.firstMatch
++                    XCTAssertTrue(allow.isEnabled && allow.isHittable)
++                    allow.click()
++                    clickedPrompt = true
++                    break
++                }
++                if clickedPrompt { break }
++            }
++            if !clickedPrompt { Thread.sleep(forTimeInterval: 0.3) }
++        }
++        if !clickedPrompt { XCTAssertFalse(sheet.exists, "Unrecognized permission or system sheet") }
++        print("FKGOST_PDF_STAGE download-click")
++        XCTAssertTrue(remove.waitForExistence(timeout: 10) && remove.isHittable)
++        remove.click()
++        XCTAssertTrue(choose.waitForExistence(timeout: 10))
++        XCTAssertTrue(format.exists && !format.isEnabled)
++        XCTAssertFalse(link.exists || error.exists || imported.exists || remove.exists)
++        print("FKGOST_PDF_STAGE cleared")
++
++        pick(rotated, "native-rotated-panel")
++        // A post-selection app refusal must explicitly identify the second page.
++        // No credit for an OS-filtered attachment, timeout, or generic error.
++        XCTAssertTrue(error.waitForExistence(timeout: 55), "App did not refuse the rotated page")
++        print("FKGOST_PDF_STAGE rotation-refused")
++        for _ in 0..<4 {
++            XCTAssertTrue(error.exists && format.exists && !format.isEnabled && choose.exists)
++            XCTAssertFalse(link.exists || imported.exists || remove.exists || sheet.exists)
++            Thread.sleep(forTimeInterval: 0.5)
++        }
++        print("FKGOST_PDF_STAGE no-output")
++    }
++}
++'''
++
++
++def sha(path):
++    return hashlib.sha256(path.read_bytes()).hexdigest()
++
++
++def make_fixtures(valid, rotated):
++    with fitz.open() as pdf:
++        p = pdf.new_page(width=595, height=842)
++        p.insert_text((60,65), BODY, fontsize=14)
++        xs = (50,170,290)
++        ys = (120,154,188,222)
++        for x in xs:
++            p.draw_line((x,ys[0]),(x,ys[-1]),width=.7)
++        for y in ys:
++            p.draw_line((xs[0],y),(xs[-1],y),width=.7)
++        for r, row in enumerate(CELLS):
++            for c, value in enumerate(row):
++                p.insert_text((xs[c]+9,ys[r]+22),value,fontsize=13)
++        pdf.save(valid,no_new_id=True)
++        second = pdf.new_page(width=595, height=842)
++        second.insert_text((60,65),"Forbidden rotation canary.",fontsize=14)
++        second.set_rotation(90)
++        pdf.save(rotated,no_new_id=True)
++
++    # Prove that rotation exists; page one, including the table, is unchanged.
++    with fitz.open(valid) as a, fitz.open(rotated) as b:
++        require(len(a)==1 and len(b)==2 and b[1].rotation==90 and a[0].rotation==0,
++                "Invalid control geometry")
++        require(a[0].get_text()==b[0].get_text() and
++                a[0].get_pixmap().samples==b[0].get_pixmap().samples,
++                "Second fixture changed the positive first page")
++
++
++def verify_download(path):
++    require(path.is_file() and not path.is_symlink(), "Physical file missing")
++    with ZipFile(path) as archive:
++        require("word/document.xml" in archive.namelist() and archive.testzip() is None, "Invalid DOCX")
++    doc = Document(path)
++    require(sum(p.text.strip()==BODY for p in doc.paragraphs)==1, "Body literal changed")
++    require(len(doc.tables)==1 and len(doc.tables[0].columns)==2 and
++            [[c.text for c in r.cells] for r in doc.tables[0].rows]==CELLS,
++            "Editable table shape or exact cell values changed")
++    require(not doc.inline_shapes, "PDF became a raster rather than editable text and table")
++    require("Forbidden rotation canary." not in [p.text.strip() for p in doc.paragraphs],
++            "Rotated case content leaked into the positive output")
++    profile = json.loads((ROOT / "profiles" / "default.json").read_text())
++    margins = profile["margins_twips"]
++    s = doc.sections[0]
++    for k in ("left","right","top","bottom"):
++        require(abs(getattr(s,k+"_margin").twips-margins[k]) <= 1, "Not a formatted DOCX")
++    return {"body_exact": True, "editable_tables": 1, "exact_cells": 6, "profile_margins": True}
++
++
++def main():
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--out",type=Path,required=True)
++    parser.add_argument("--manifest",type=Path,required=True)
++    args = parser.parse_args()
++    require(platform.system()=="Darwin" and platform.machine()=="x86_64" and
++            platform.mac_ver()[0].split(".")[0]=="15", "Requires macOS 15 Intel")
++    require(os.getenv("GITHUB_ACTIONS")=="true" and os.getenv("FKGOST_RUNNER_ENVIRONMENT")=="github-hosted"
++            and os.getenv("GITHUB_REPOSITORY")=="fktwelve/gost"
++            and os.getenv("GITHUB_REF","").startswith("refs/heads/review/"),
++            "Requires the isolated hosted review job; never main")
++    require(Path.cwd().resolve()==ROOT and shell("git","rev-parse","HEAD")==COMMIT,
++            "Requires the detached candidate SHA, independent of workflow source")
++    require("DOES NOT REQUIRE" in subprocess.check_output(
++        ["/usr/bin/automationmodetool"],stderr=subprocess.STDOUT,text=True,timeout=15),
++        "Stock unattended XCTest unavailable; do not modify any setting")
++    manifest = json.loads(args.manifest.read_bytes())
++    require(manifest.get("pages_sha256")==PAGES and manifest.get("core_sha256")==CORE, "Wrong demo manifest")
++
++    def pinned():
++        audit_dist()
++        require((inventory(ROOT/"dist") | {"core_sha256":core_hash()}) == manifest,"Artifact changed")
++
++    pinned()
++    args.out.mkdir(exist_ok=False)
++    safari = shell("/usr/bin/plutil","-extract","CFBundleShortVersionString","raw","-o","-",
++                   "/Applications/Safari.app/Contents/Info.plist")
++    downloads = Path.home()/"Downloads"
++    downloads.mkdir(exist_ok=True)
++    require(not downloads.is_symlink(),"Unexpected Downloads directory")
++    with tempfile.TemporaryDirectory(prefix="fkgost-qa-",dir="/private/tmp") as tmp:
++        base = Path(tmp)
++        valid = base/("fkgost"+os.urandom(6).hex()+".pdf")
++        rotated = base/("rotated-"+valid.name)
++        make_fixtures(valid,rotated)
++        inputs = (sha(valid),sha(rotated))
++        project = create_project(base,valid,UI_PDF)
++        actual = downloads/(valid.stem+"_fkgost-full16-next.docx")
++        def state():
++            return {p.name:(stat.st_ino,stat.st_size,stat.st_mtime_ns)
++                    for p in downloads.iterdir() for stat in [p.lstat()]}
++        before = state()
++        require(actual.name not in before,"Not a fresh physical download")
++        server, requests = serve(manifest)
++        try:
++            subprocess.run(["/usr/bin/open","-b","com.apple.Safari",
++                            f"http://127.0.0.1:{server.server_port}/gost/#pdf-demo"],
++                           check=True,timeout=20)
++            command=["xcodebuild","test","-project",str(project),"-scheme","Picker",
++                     "-destination","platform=macOS,arch=x86_64","-derivedDataPath",
++                     str(base/"Build"),"-parallel-testing-enabled","NO",
++                     "-only-testing:PickerTests/PickerTests/testRealInput"]
++            ui = subprocess.run(command,cwd=base,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,
++                                text=True,errors="replace",timeout=550)
++            print(ui.stdout,end="",flush=True)
++            ui.check_returncode()
++            stages=[line.strip().removeprefix("FKGOST_PDF_STAGE ") for line in ui.stdout.splitlines()
++                    if line.strip().startswith("FKGOST_PDF_STAGE ")]
++            require(stages==STAGES,"Missing, duplicated or out-of-order native stages")
++            require("/gost/index.html" in requests and
++                    any(p.endswith(".wasm") for p in requests) and
++                    any(p.startswith("/gost/assets/pdf.worker.") for p in requests) and
++                    any(p.startswith("/gost/assets/worker-") for p in requests),
++                    "Missing Safari PDF/main worker asset proof")
++            deadline = time.monotonic()+40
++            while time.monotonic()<deadline and not (actual.is_file() and not actual.is_symlink()
++                                                       and (state().keys()-before.keys())=={actual.name}):
++                time.sleep(.5)
++            first = state()
++            time.sleep(2)
++            require(first==state() and first.keys()-before.keys()=={actual.name} and
++                    all(first.get(k)==v for k,v in before.items()),
++                    "Extra, partial, missing, or changed download")
++            check=verify_download(actual)
++            require(inputs==(sha(valid),sha(rotated)),"One PDF fixture changed")
++            pinned()
++            receipt=dict(scope="two synthetic PDF-demo cases through native Apple Safari; not release approval",
++                         status="HOLD",pdf_demo_smoke="PASS",positive_table="PASS",rotated_refusal="PASS",
++                         native_route="XCUIApplication/NSOpenPanel",native_stages=stages,
++                         physical_download=True,unexpected_downloads=0,native_word="NOT RUN",
++                         pdf_full_acceptance="NOT RUN",candidate_sha=COMMIT,core_sha256=CORE,pages_sha256=PAGES,
++                         safari=safari,macOS=platform.mac_ver()[0],result_check=check,
++                         run_id=os.getenv("GITHUB_RUN_ID"),run_attempt=os.getenv("GITHUB_RUN_ATTEMPT"),
++                         valid_pdf_sha256=inputs[0],rotated_pdf_sha256=inputs[1],output_sha256=sha(actual))
++            (args.out/"pdf-demo-smoke.json").write_text(json.dumps(receipt,indent=2)+"\n")
++            print(json.dumps(receipt))
++        finally:
++            server.shutdown()
++            server.server_close()
++
++
++if __name__=="__main__":
++    main()
