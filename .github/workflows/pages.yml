@@ -1,10 +1,11 @@
 name: Validate and deploy fkgost
 run-name: >-
-  ${{ github.event_name == 'push' && github.ref == 'refs/heads/review/docx-9098709' && 'FKGOST DOCX 9098709 + Android QA (no deploy)' ||
+  ${{ github.event_name == 'push' && github.ref == 'refs/heads/review/safari-xcuitest-9098709' && 'FKGOST Safari native picker only (no deploy)' ||
+      github.event_name == 'push' && github.ref == 'refs/heads/review/docx-9098709' && 'FKGOST DOCX 9098709 + Android QA (no deploy)' ||
       github.event_name == 'pull_request' && 'FKGOST review QA (no deploy)' || 'FKGOST validation / Pages' }}
 on:
   push:
-    branches: [main, 'review/docx-9098709']
+    branches: [main, 'review/docx-9098709', 'review/safari-xcuitest-9098709']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -29,6 +30,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   validate:
+    if: github.event_name != 'push' || github.ref != 'refs/heads/review/safari-xcuitest-9098709'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -404,3 +406,58 @@ jobs:
           node scripts/android-docx-qa.mjs "$RUNNER_TEMP/android-protocol"
           python -m scripts.pages_artifact check "$RUNNER_TEMP/android-pages.json" --release-mode docx-only
           cat "$RUNNER_TEMP/android-protocol/android-proof.json"
+
+  safari-xcuitest:
+    if: >-
+      github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
+      github.ref == 'refs/heads/review/safari-xcuitest-9098709' && !github.event.deleted
+    name: Safari macOS native picker and download (not release approval)
+    runs-on: macos-15-intel
+    timeout-minutes: 16
+    permissions:
+      contents: read
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_ENABLE_PDF_DEMO: '0'
+    steps:
+      - name: Require stock GitHub-hosted Intel Mac with XCTest already available
+        run: |
+          test "${{ runner.environment }}" = "github-hosted"
+          test "$(uname -m)" = x86_64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          /usr/bin/automationmodetool 2>&1 | grep -F 'DOES NOT REQUIRE'
+          xcodebuild -version
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and freeze the DOCX-only candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python -m pip install -r requirements-pdf.txt
+          npm ci
+          npm run build
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/picker-pages.json" --release-mode docx-only
+          node --input-type=module -e "import { embeddedCore } from './scripts/embedded_core.mjs'; embeddedCore()"
+      - name: Native Safari normal file chooser and physical DOCX download
+        env:
+          FKGOST_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          python -m scripts.safari_picker_probe --manifest "$RUNNER_TEMP/picker-pages.json" --out "$RUNNER_TEMP/picker-audit"
+          test -s "$RUNNER_TEMP/picker-audit/docx-smoke.json"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/picker-pages.json" --release-mode docx-only
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-safari-picker-probe
+          path: |
+            ${{ runner.temp }}/picker-pages.json
+            ${{ runner.temp }}/picker-audit/docx-smoke.json
+          if-no-files-found: error
+          retention-days: 7
