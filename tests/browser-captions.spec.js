@@ -70,13 +70,13 @@ test('a comparative table reuses its verified source label in the downloaded DOC
   ].join('\n'),input,output]);
 });
 
-test('unproven table titles are editable and remain REVIEW after re-upload',async ({page},info)=>{
+for (const bare of [false,true]) test((bare ? 'number-only table caption' : 'placeholder table caption') + ' remains REVIEW after re-upload',async ({page},info)=>{
   const input=info.outputPath('numbers.docx');
   execFileSync('python3',['-c',[
     'from pathlib import Path','import sys',
     'from tests.test_comparison_table_caption import make, p, table',
-    "Path(sys.argv[1]).write_bytes(make(p('Материалы.')+table([['Код'],['004217']])))",
-  ].join('\n'),input]);
+    "Path(sys.argv[1]).write_bytes(make(p('Материалы.')+(p('Таблица 1') if sys.argv[2]=='bare' else '')+table([['Код'],['004217']])))",
+  ].join('\n'),input,bare?'bare':'placeholder']);
   let source=input;
   for (const n of [1,2]) {
     const output=info.outputPath('copy'+n+'.docx');
@@ -86,7 +86,7 @@ test('unproven table titles are editable and remain REVIEW after re-upload',asyn
     await expect(action).toBeEnabled({timeout:60000});await action.click();
     const link=page.getByRole('link',{name:'Скачать DOCX'});
     await expect(link).toBeVisible({timeout:60000});
-    await expect(page.getByText(/Таблицы № 1: замените/).first()).toBeAttached();
+    await expect(page.getByText(/Таблицы № 1: добавьте/).first()).toBeAttached();
     const ready=page.waitForEvent('download');await link.click();
     await (await ready).saveAs(output);
     execFileSync('python3',['-c',[
@@ -94,9 +94,9 @@ test('unproven table titles are editable and remain REVIEW after re-upload',asyn
       'from tests.test_comparison_table_caption import captions,text,compare,tables,Package',
       'a,b=[Path(x).read_bytes() for x in sys.argv[1:3]]',
       'assert tables(Package(a))==tables(Package(b))',
-      'assert [text(n) for n in captions(b)]==["Таблица 1 – [Название таблицы]"]',
+      'assert [text(n) for n in captions(b)]==[sys.argv[3]]',
       'assert compare(a,b)["status"]=="REVIEW"',
-    ].join('\n'),source,output]);
+    ].join('\n'),source,output,bare?'Таблица 1':'Таблица 1 – [Название таблицы]']);
     source=output;
   }
 });
@@ -119,7 +119,7 @@ test('a missing table target cannot become a generated REF on re-upload', async 
     await action.click();
     const link = page.getByRole('link', {name:'Скачать DOCX'});
     await expect(link).toBeVisible({timeout:30000});
-    await expect(page.getByText(/Таблицы № 2: замените/).first()).toBeAttached();
+    await expect(page.getByText(/Таблицы № 2: добавьте/).first()).toBeAttached();
     await expect(page.getByText(/Неоднозначные номера и ссылки сохранены/).first()).toBeAttached();
     const ready = page.waitForEvent('download');
     await link.click();
@@ -138,4 +138,41 @@ test('a missing table target cannot become a generated REF on re-upload', async 
     ].join('\n'), source, output]);
     source = output;
   }
+});
+
+test('a tab before a fixed signature does not hide a missing font size', async ({page},info) => {
+  const input = info.outputPath('protected-signature.docx');
+  const output = info.outputPath('protected-result.docx');
+  mkdirSync(dirname(input), {recursive:true});
+  execFileSync('python3',['-c',[
+    'from pathlib import Path',
+    'from io import BytesIO',
+    'from docx import Document',
+    'import sys',
+    'from tests.test_protected_cover_font_review import fixture, ASSESSMENT',
+    'd=Document(BytesIO(fixture()))',
+    'p=next(p for p in d.paragraphs if p.text==ASSESSMENT)',
+    'p.insert_paragraph_before().add_run("\\t"+"_"*54)',
+    'd.save(sys.argv[1])',
+  ].join('\n'),input]);
+  await page.goto('/gost/');
+  await page.getByLabel('Исходный документ').setInputFiles(input);
+  const action=page.getByRole('button',{name:'Оформить документ'});
+  await expect(action).toBeEnabled({timeout:40000});
+  await action.click();
+  const link=page.getByRole('link',{name:'Скачать DOCX'});
+  await expect(link).toBeVisible({timeout:40000});
+  await expect(page.locator('.output')).toContainText('Требуется проверка изменений');
+  await expect(page.locator('.output')).toContainText('Титульный лист требует проверки');
+  const ready=page.waitForEvent('download');await link.click();
+  await (await ready).saveAs(output);
+  execFileSync('python3',['-c',[
+    'from pathlib import Path',
+    'import sys',
+    'from tests.test_protected_cover_font_review import labels, CODE, compare',
+    'a,b=[Path(f).read_bytes() for f in sys.argv[1:]]',
+    'line="\\t"+"_"*54',
+    'assert dict(labels(b))[line] == dict(labels(a))[line]',
+    'assert [x["code"] for x in compare(a,b)["issues"]]==[CODE]',
+  ].join('\n'),input,output]);
 });

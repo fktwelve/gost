@@ -51,6 +51,25 @@ class ProtectedCoverFontReview(unittest.TestCase):
                 check=format_site_docx(src,PROFILE)['independent_acceptance']
                 self.assertEqual(check['status'],'PASS',check)
 
+    def test_tab_adjacent_signature_requires_the_same_size_evidence(self):
+        for line,size,status in (('\t'+'_'*54, None, 'REVIEW'),
+                                 ('_'*12+'\t', 11, 'REVIEW'),
+                                 ('\t'+'_'*12+'\t', 14, 'PASS'),
+                                 ('\t'+'_'*11, 11, 'PASS')):
+            with self.subTest(line=line,size=size):
+                d=Document(BytesIO(fixture()))
+                p=next(p for p in d.paragraphs if p.text==ASSESSMENT)
+                r=p.insert_paragraph_before().add_run(line)
+                if size is not None:r.font.size=Pt(size)
+                b=BytesIO();d.save(b);src=b.getvalue()
+                result=format_site_docx(src,PROFILE)
+                check=result['independent_acceptance']
+                self.assertEqual(check['status'],status,check)
+                self.assertEqual([x['code'] for x in check['issues']],
+                                 [CODE] if status=='REVIEW' else [])
+                self.assertEqual(dict(labels(src))[line],dict(labels(result['bytes']))[line])
+                self.assertEqual(compare(result['bytes'],result['bytes'])['status'],status)
+
     def test_ordinary_cover_and_later_body_labels_are_out_of_scope(self):
         src=fixture(FORM[0],10,mode='city')
         result=format_site_docx(src,PROFILE)

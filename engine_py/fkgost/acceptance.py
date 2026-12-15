@@ -656,7 +656,9 @@ def compare(source, output):
                 issue('protected_cover_requires_layout_review',reason='label_size_unverified')
                 break
             if n.localName=='tbl' or any(
-                    re.fullmatch(r'[_ .–-]{12,}',visible_text(run))
+                    # Word may store an alignment tab and a signature in one run.
+                    # Do not let a tab hide the line or count towards its length.
+                    re.fullmatch(r'[_ .–-]{12,}',visible_text(run).strip('\t'))
                     and value(first(first(run,W,'rPr'),W,'sz'))!='28'
                     for run in children(n,W,'r')):
                 issue('protected_cover_requires_layout_review')
@@ -677,7 +679,12 @@ def compare(source, output):
         if visible_text(node).strip()=='[Название таблицы]':
             issue('table_caption_missing')
             continue
-        match=re.fullmatch(r'Таблица\s+([0-9]{1,5})\s*[–—-]\s*\[Название таблицы\]',visible_text(node).strip())
+        # Some author captions contain only the numbered label. Preserve
+        # that label (and its references), but never certify an absent title.
+        match=re.fullmatch(
+            r'Таблица\s+([0-9]{1,5})(?:\s*[–—.:-])?(?:\s*\[Название таблицы\])?',
+            visible_text(node).strip(),
+        )
         if match:unfilled.append(match[1])
     if unfilled:issue('table_title_unconfirmed',numbers=unfilled,count=len(unfilled))
     old_markers,new_markers=set(),set()

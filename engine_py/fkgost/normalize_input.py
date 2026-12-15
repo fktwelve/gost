@@ -129,6 +129,7 @@ def normalize(source):
     # Blank separators and existing heading styles are common in malformed TOCs.
     from .toc import manual_toc_region
     from .fields import has_field, text_run
+    pending_bibliography=None
     region=manual_toc_region(body)
     if region and not has_field(doc,'TOC'):
         header, rows, end = region
@@ -171,13 +172,13 @@ def normalize(source):
             from .strict import simple, replace
             if simple(header):replace(header,'Содержание')
             shared = _shared_manual_counter(p, rows, later)
+            # A row may be the only readable occurrence of its numbered
+            # title (e.g. scanned pages, or heading joined to an entry).
+            # Wait for strict.prepare to normalize an actual standalone target.
+            aliases=[(x,label) for x,label in rows if bibliography_heading(label)]
+            if len(aliases)==1:
+                pending_bibliography=aliases[0]
             for x,label in rows:
-                if bibliography_heading(label):
-                    # Retain the original page suffix/leader. Do not invent a
-                    # target when other manual rows cannot be resolved.
-                    raw=text(x); m_label=re.match(r'^\s*'+re.escape(label),raw)
-                    if m_label and label!='Список литературы' and replace_range(x,0,m_label.end(),[text_run(x,'Список литературы')]):
-                        changes.append('bibliography_heading_canonicalized')
                 pp=ensure(x,'pPr');m=prefix(label);level=min(3,m[1].count('.')+1) if m else 1
                 ensure(pp,'pStyle',{'val':'TOC'+str(level)})
                 ensure(pp,'outlineLvl',{'val':9})
@@ -210,6 +211,15 @@ def normalize(source):
         changes.append('detached_equation_label_joined')
     from .strict import prepare
     changes.extend(prepare(p))
+    if pending_bibliography is not None:
+        row,label=pending_bibliography
+        targets=[x for x in later if x.parentNode is body and x.localName=='p'
+                 and bibliography_heading(visible_text(x))]
+        if len(targets)==1 and visible_text(targets[0]).strip()=='Список литературы':
+            # Leave leaders and the original page suffix intact.
+            m_label=re.match(r'^\s*'+re.escape(label),text(row))
+            if m_label and label!='Список литературы' and replace_range(row,0,m_label.end(),[text_run(row,'Список литературы')]):
+                changes.append('bibliography_heading_canonicalized')
     # Cached automatic contents: only change an exact alias when its internal
     # hyperlink resolves to the actual bibliography heading. Keep page fields.
     from .strict import replace_heading_label

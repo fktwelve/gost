@@ -24,6 +24,17 @@ class WebPlaceholder(unittest.TestCase):
             self.assertEqual(compare(one,two)['status'],'REVIEW')
             self.assertIn('output_tokens_added_or_rewritten',[x['code'] for x in compare(source,one)['issues']])
 
+    def test_number_only_caption_is_not_a_title_but_keeps_its_label(self):
+        source=make(p('Ввод.')+p('Таблица 1')+table([['Материал'],['Сталь']]))
+        one,w=process(source,blank_title=True)
+        two,again=process(one,blank_title=True)
+        self.assertEqual(repeat_signature(one),repeat_signature(two))
+        for doc, warnings in ((one,w),(two,again)):
+            self.assertEqual([text(n) for n in captions(doc)],['Таблица 1'])
+            self.assertEqual(tables(Package(source)),tables(Package(doc)))
+            self.assertIn('Контроль: table_title_unconfirmed:1',warnings)
+            self.assertEqual(compare(source,doc)['status'],'REVIEW')
+
     def test_confirmed_title_remains_pass(self):
         source=make(sample())
         one,w=process(source,blank_title=True)

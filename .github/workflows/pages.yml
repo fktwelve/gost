@@ -1,8 +1,10 @@
 name: Validate and deploy fkgost
-run-name: ${{ github.event_name == 'pull_request' && 'FKGOST review QA (no deploy)' || 'FKGOST validation / Pages' }}
+run-name: >-
+  ${{ github.event_name == 'push' && github.ref == 'refs/heads/review/docx-9098709' && 'FKGOST DOCX 9098709 + Android QA (no deploy)' ||
+      github.event_name == 'pull_request' && 'FKGOST review QA (no deploy)' || 'FKGOST validation / Pages' }}
 on:
   push:
-    branches: [main]
+    branches: [main, 'review/docx-9098709']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -34,6 +36,8 @@ jobs:
       VITE_ENABLE_PDF_DEMO: '0'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -284,7 +288,10 @@ jobs:
           if-no-files-found: error
 
   android-qa:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'
+    if: >-
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector') ||
+      (github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
+      github.ref == 'refs/heads/review/docx-9098709' && !github.event.deleted)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -308,8 +315,25 @@ jobs:
           npm ci
           npm run typecheck
           npm run build
-          python -m scripts.pages_artifact record "$RUNNER_TEMP/android-pages.json"
-          python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["pages_sha256"]=="158743857aacc64a4b83adeb1bdf99b6bef13f3757e10bfcb1e5ea80ee5a7f34"; assert p["core_sha256"]=="7c53e91cb7952df24ce9ffd59bb9b799ce7b32c07c51916c718492b12181c26f"' "$RUNNER_TEMP/android-pages.json"
+          case "$GITHUB_EVENT_NAME:$GITHUB_REPOSITORY:$GITHUB_REF" in
+            push:fktwelve/gost:refs/heads/review/docx-9098709)
+              pages="90987090108f1253bdb6d8b396ecd5f8b3e1338cf7ad607d0cfa0b45766f40c1"
+              core="706f48a6160e452926459f1883be575235deabd31d6f57ca8f15e7c7885fa55e"
+              ;;
+            pull_request:*)
+              pages="158743857aacc64a4b83adeb1bdf99b6bef13f3757e10bfcb1e5ea80ee5a7f34"
+              core="7c53e91cb7952df24ce9ffd59bb9b799ce7b32c07c51916c718492b12181c26f"
+              ;;
+            *) echo "Unexpected Android QA target" >&2; exit 1 ;;
+          esac
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/android-pages.json" --release-mode docx-only
+          python -I - "$RUNNER_TEMP/android-pages.json" "$pages" "$core" <<'PYTHON'
+          import json, sys
+          from pathlib import Path
+          actual = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          if actual["pages_sha256"] != sys.argv[2] or actual["core_sha256"] != sys.argv[3]:
+              raise SystemExit("Android QA needs the exact pinned Pages and core hashes")
+          PYTHON
       - name: Boot genuine Android SDK emulator (not a physical phone)
         run: |
           set -euxo pipefail
@@ -378,5 +402,5 @@ jobs:
             sleep 1
           done
           node scripts/android-docx-qa.mjs "$RUNNER_TEMP/android-protocol"
-          python -m scripts.pages_artifact check "$RUNNER_TEMP/android-pages.json"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/android-pages.json" --release-mode docx-only
           cat "$RUNNER_TEMP/android-protocol/android-proof.json"

@@ -55,7 +55,7 @@ export const warningLabels: Record<string, string> = {
   "external_hyperlinks": "Внешние гиперссылки сохранены. Обращения к ним при обработке не выполнялись.",
   "existing_cover_preserved": "Исходный титульный лист сохранён.",
   "first_footer_requires_review": "Проверьте номер на первом листе. В исходнике был отдельный колонтитул.",
-  "table_title_unconfirmed": "В Word замените «[Название таблицы]» на название каждой отмеченной таблицы.",
+  "table_title_unconfirmed": "Для отмеченных таблиц добавьте названия в Word.",
   "table_caption_generated_review_title": "Движок добавил недостающую подпись по контексту. Проверьте её смысл.",
   "table_caption_missing": "Есть таблицы без номера и названия. Добавьте подписи в Word.",
   "table_continuation_review": "Длинная таблица может перейти на следующий лист. Проверьте подпись «Продолжение таблицы».",
@@ -118,7 +118,7 @@ export function warningText(code: string): string {
   const pending = /^table_title_unconfirmed:([0-9]+(?:,[0-9]+)*)(\+?)$/.exec(key);
   if (pending) {
     const nums = pending[1].split(',').join(', ') + (pending[2] ? ' и далее' : '');
-    return 'Таблицы № ' + nums + ': замените «[Название таблицы]» на название в Word.';
+    return 'Таблицы № ' + nums + ': добавьте названия в Word.';
   }
   if (key.startsWith('unsupported_body_block:')) return 'Есть нестандартный блок документа; его размеры требуют проверки.';
   if (/^Неоднозначные блоки \(ID\): [\d, ]+$/.test(key)) return key.replace(' (ID)', ' (номера)');
