@@ -98,6 +98,11 @@ jobs:
           VITE_ENABLE_PDF_DEMO: '1'
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/demo
         run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js tests/browser-options.spec.js tests/browser-captions.spec.js tests/browser-toc-first-pass.spec.js tests/browser-demo.spec.js tests/browser-demo-guards.spec.js
+      - name: Check reproducible PDF demo downloads
+        env:
+          VITE_ENABLE_PDF_DEMO: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/demo-zip-repeat
+        run: npx playwright test tests/browser-pdf-zip-repeat.spec.js --project=chromium
       - name: Check tagged Writer continuation and separate-table refusals
         env:
           VITE_ENABLE_PDF_DEMO: '1'

@@ -12,7 +12,7 @@ RELEASE_FILES = {
 }
 ALLOW = {
     "tests/browser-demo.spec.js", "tests/browser-demo-guards.spec.js",
-    "tests/browser-writer-multipage.spec.js",
+    "tests/browser-writer-multipage.spec.js", "tests/browser-pdf-zip-repeat.spec.js",
     "src/pdf/long-writer-table.ts", "src/pdf/writer-classic.ts", "src/pdf/writer-table-identity.ts",
     "tests/browser-toc-first-pass.spec.js",
     "tests/browser-options.spec.js", "tests/browser-captions.spec.js",

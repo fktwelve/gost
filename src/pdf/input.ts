@@ -552,6 +552,10 @@ async function makeWord(name: string, pages: Page[]) {
   archive.file('word/document.xml', `<w:document xmlns:w="${office.replace('officeDocument/2006/relationships/', 'wordprocessingml/2006/main')}"
 xmlns:r="${office.slice(0, -1)}" xmlns:wp="${drawing}wordprocessingDrawing" xmlns:a="${drawing}main" xmlns:pic="${drawing}picture">
 <w:body>${blocks.join('')}<w:sectPr/></w:body></w:document>`);
+  // These entries are synthesized from a PDF. Fix their ZIP timestamps,
+  // including implicitly created directories, without touching any XML.
+  const zipEpoch = new Date(Date.UTC(1980, 0, 1));
+  archive.forEach((_, entry) => { entry.date = zipEpoch; });
   const data = await archive.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
   if (data.size > 20 * 1024 * 1024) throw new Error('Копия PDF превышает 20 МБ. Разделите PDF на части.');
   return new File([data], name.replace(/\.pdf$/i, '.docx'), { type: data.type });
