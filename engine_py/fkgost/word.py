@@ -93,10 +93,10 @@ def rel_part(package, kind):
 
 
 def numbered_paragraph_styles(package):
-    """IDs with an effective nonzero numId; never infer one from a style name."""
+    """Map paragraph style IDs to inherited nonzero numIds, never guessed by name."""
     path = rel_part(package, "styles")
     if not path:
-        return frozenset()
+        return {}
     parents, resolved = {}, {}
     for style in children(package.dom(path).documentElement, W, "style"):
         ident = value(style, "styleId")
@@ -105,7 +105,7 @@ def numbered_paragraph_styles(package):
         num = first(first(first(style, W, "pPr"), W, "numPr"), W, "numId")
         if num is not None:
             raw = value(num)
-            resolved[ident] = raw.isascii() and raw.isdecimal() and bool(raw.strip("0"))
+            resolved[ident] = raw.lstrip("0") if raw.isascii() and raw.isdecimal() else ""
         else:
             parents[ident] = value(first(style, W, "basedOn"))
     for origin in parents:
@@ -114,8 +114,8 @@ def numbered_paragraph_styles(package):
             chain.add(current)
             current = parents[current]
         for ident in chain:
-            resolved[ident] = resolved.get(current, False)
-    return frozenset(k for k, active in resolved.items() if active)
+            resolved[ident] = resolved.get(current, "")
+    return {k: num for k, num in resolved.items() if num}
 
 
 def save(package, path, dom):

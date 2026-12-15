@@ -202,12 +202,71 @@ def direct_run_format(rp, profile, bold=False):
     ensure(rp,'highlight',{'val':'none'})
 
 
+def _format_decimal_markers(pkg, profile, body, front):
+    """Style only explicit, single-level decimal markers used solely by body lists."""
+    from .word import numbered_paragraph_styles, rel_part
+    part = rel_part(pkg, 'numbering')
+    if not part:
+        return
+    doc = pkg.dom(part)
+    root = doc.documentElement
+    levels = {}
+    for abstract in children(root, W, 'abstractNum'):
+        items = children(abstract, W, 'lvl')
+        if len(items) != 1 or any(first(abstract, W, tag) for tag in ('styleLink', 'numStyleLink')):
+            continue
+        level = items[0]
+        rp = first(level, W, 'rPr')
+        if (rp is not None and value(level, 'ilvl') == '0'
+                and value(first(level, W, 'numFmt')) == 'decimal'
+                and value(first(level, W, 'lvlText')) in ('%1.', '%1)', '%1')
+                and any(first(rp, W, key) for key in ('rFonts', 'sz', 'szCs', 'color'))):
+            levels[value(abstract, 'abstractNumId')] = rp
+    if not levels:
+        return
+    instances = {}
+    for num in children(root, W, 'num'):
+        key = value(first(num, W, 'abstractNumId'))
+        if key in levels:
+            instances.setdefault(key, []).append(num)
+    styles = numbered_paragraph_styles(pkg)
+    active, blocked = set(), set()
+
+    def collect(paragraphs, allowed):
+        for para in paragraphs:
+            direct = first(first(first(para, W, 'pPr'), W, 'numPr'), W, 'numId')
+            if direct is not None:
+                blocked.add(value(direct).lstrip('0'))
+            elif (num := styles.get(paragraph_style(para))):
+                ordinary = para.parentNode.localName in ('body', 'tc')
+                (active if allowed and ordinary else blocked).add(num)
+
+    for block in children(body):
+        if block.namespaceURI == W and block.localName == 'p':
+            collect([block], block not in front)
+        collect(block.getElementsByTagNameNS(W, 'p'), block not in front and block.localName == 'tbl')
+    if not active:
+        return
+    # Never restyle a definition shared with a header, note or other story.
+    for path in pkg.parts:
+        if pkg.content_type(path).endswith(('.header+xml', '.footer+xml', '.footnotes+xml',
+                                             '.endnotes+xml', '.comments+xml')):
+            collect(pkg.dom(path).getElementsByTagNameNS(W, 'p'), False)
+    exclusive = active - blocked
+    for key, nums in instances.items():
+        if (len(nums) == 1 and not first(nums[0], W, 'lvlOverride')
+                and value(nums[0], 'numId') in exclusive):
+            formatting(levels[key], profile['font'], profile['font_half_points'])
+            save(pkg, part, doc)
+
+
 def visual_contract(pkg,profile):
     """Explicit formatting overrides inherited/direct decoration; keep mathematical indices."""
     from .styles import add_tab
     from .analyze import named_roles
     doc=pkg.document;body=first(doc.documentElement,W,'body');front=protected_front(body);cover=find_cover(body)
     if cover:front.update(children(body)[:cover[0]+1])
+    _format_decimal_markers(pkg, profile, body, front)
     roles=named_roles(pkg)
     def run_format(rp,bold=False):
         direct_run_format(rp,profile,bold)

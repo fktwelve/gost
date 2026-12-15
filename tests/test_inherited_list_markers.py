@@ -81,3 +81,43 @@ class InheritedListMarkers(unittest.TestCase):
         self.assertEqual(out['independent_acceptance']['status'], 'PASS')
         for p in Document(BytesIO(out['bytes'])).paragraphs[-2:]:
             self.assertIsNone(p._p.pPr.numPr)
+
+    def test_explicit_decimal_marker_font_only_if_exclusively_used_in_body(self):
+        from docx.oxml import OxmlElement
+        from docx.oxml.ns import qn, nsmap
+        from docx.shared import Pt, RGBColor
+
+        def marker(d):
+            return next(lvl for lvl in d.part.numbering_part.element.iter(qn('w:lvl'))
+                        if lvl.find(qn('w:pStyle')) is not None and
+                        lvl.find(qn('w:pStyle')).get(qn('w:val')) == 'ListNumber')
+
+        d = Document(BytesIO(fixture()))
+        style = d.styles['InheritedStep']
+        style.font.name = 'Calibri'
+        style.font.size = Pt(24)
+        style.font.color.rgb = RGBColor(255, 0, 0)
+        rp = OxmlElement('w:rPr')
+        for tag, key, val in [('rFonts', 'ascii', 'Calibri'), ('color', 'val', 'FF0000'), ('sz', 'val', '48')]:
+            item = OxmlElement('w:' + tag)
+            item.set(qn('w:' + key), val)
+            rp.append(item)
+        marker(d).append(rp)
+        one = format_site_docx(pack(d), PROFILE)['bytes']
+        out = Document(BytesIO(one))
+        self.assertEqual(marker(out).xpath('./w:rPr/w:color/@w:val', namespaces=nsmap), ['000000'])
+        self.assertEqual(marker(out).xpath('./w:rPr/w:sz/@w:val', namespaces=nsmap), ['28'])
+        self.assertEqual(marker(out).xpath('./w:rPr/w:rFonts/@w:ascii', namespaces=nsmap), ['Times New Roman'])
+        self.assertEqual(marker(out).xpath('./w:lvlText/@w:val', namespaces=nsmap), ['%1.'])
+        self.assertEqual(format_site_docx(one, PROFILE)['bytes'], one)
+        # A separate direct reference to the same concrete list is out of scope.
+        direct = Document(BytesIO(pack(d)))
+        num_id = direct.styles['List Number']._element.pPr.numPr.numId.val
+        para = direct.add_paragraph('Другая строка.')
+        para._p.get_or_add_pPr().get_or_add_numPr().get_or_add_numId().val = num_id
+        shared = Document(BytesIO(format_site_docx(pack(direct), PROFILE)['bytes']))
+        self.assertEqual(marker(shared).xpath('./w:rPr/w:color/@w:val', namespaces=nsmap), ['FF0000'])
+        d.sections[0].header.paragraphs[0].style = style
+        d.sections[0].header.paragraphs[0].text = 'Общий стиль шапки.'
+        shared = Document(BytesIO(format_site_docx(pack(d), PROFILE)['bytes']))
+        self.assertEqual(marker(shared).xpath('./w:rPr/w:color/@w:val', namespaces=nsmap), ['FF0000'])
