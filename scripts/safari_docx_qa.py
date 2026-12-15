@@ -15,8 +15,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 import zipfile
 
-EXPECTED_PAGES = "5947839f1612ec671f54d593021ab735060d915890fdff0c3fab3656f4d01bae"
-EXPECTED_CORE = "930df4fe7c7f4f59c6df9b4a5206d6b19116ed85bb8ec41da569f05de3605921"
+EXPECTED_PAGES = "158743857aacc64a4b83adeb1bdf99b6bef13f3757e10bfcb1e5ea80ee5a7f34"
+EXPECTED_CORE = "7c53e91cb7952df24ce9ffd59bb9b799ce7b32c07c51916c718492b12181c26f"
 BASE = "http://127.0.0.1:4173/gost/"
 HTTP = build_opener(ProxyHandler({}))
 
@@ -184,7 +184,7 @@ def main():
             "Run only on the review macOS Actions runner")
     manifest = json.loads(args.manifest.read_bytes())
     require(manifest["pages_sha256"] == EXPECTED_PAGES and manifest["core_sha256"] == EXPECTED_CORE,
-            "Build did not match the pinned V3 DOCX-only bytes")
+            "Build did not match the pinned DOCX-only candidate bytes")
     sys.path.insert(0, str(Path.cwd()))
     import pymupdf
     from tests.test_references import report
@@ -218,7 +218,7 @@ def main():
         def driver_ready():
             if driver.poll() is not None:
                 raise RuntimeError("Apple safaridriver could not start")
-            return webdriver(service, "GET", "/status")
+            return webdriver(service, "GET", "/status").get("ready") is True
 
         wait_for(driver_ready, 15, "Apple safaridriver service")
         result = webdriver(service, "POST", "/session", {"capabilities": {"alwaysMatch": {"browserName": "safari"}}})

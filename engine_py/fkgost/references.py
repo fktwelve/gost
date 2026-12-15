@@ -129,6 +129,7 @@ def map_references(package):
     targets = []
     references = []
     blocked = set()
+    provisional_tables = set()
     scope = ""
     for index, (node, kind) in enumerate(zip(blocks, kinds)):
         if (node.namespaceURI, node.localName) != (W, "p"):
@@ -139,6 +140,10 @@ def map_references(package):
             scope = appendix.group(1).upper()
         if (caption := CAPTION.match(content)) is not None:
             category = family(caption.group(1))
+            # Previously exported placeholders can already carry a number
+            # mentioned in the source. Never turn that coincidence into a REF.
+            if category == "table" and re.fullmatch(r"\s*[–—-]\s*\[Название таблицы\]\s*", content[caption.end():]):
+                provisional_tables.add(caption.group(2).upper())
             step = 1 if category == "table" else -1
             near = index + step
             # Several empty layout paragraphs are harmless; an explicit
@@ -170,6 +175,8 @@ def map_references(package):
                                             match.start(1), *match.span(group), match.end()))
             elif not has_field(node, "REF"):
                 blocked.add(category)
+    if any(r.kind == "table" and r.old in provisional_tables for r in references):
+        blocked.add("table")
     return targets, references, blocked
 
 

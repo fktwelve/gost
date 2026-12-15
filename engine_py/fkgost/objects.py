@@ -803,6 +803,12 @@ def add_missing_table_captions(package, ids, plan, renumber=True, *, source_titl
             and len({t.old for t in existing}) == len(existing)
             and all(r.old in labels for r in refs if r.kind == 'table'))
     number = max((int(n) for n in labels if n.isdecimal()), default=0)
+    # A missing target must not acquire a made-up caption on this pass
+    # and then become an apparently resolved REF on the next upload.
+    # Reserve only plain integer table citations from the source plan.
+    reserved = {int(r.old) for r in refs if r.kind == 'table' and r.old.isdecimal()}
+    reserved.update(int(n) for n in labels if n.isdecimal())
+    reserved.discard(0)
     added = {}
     for table in children(body, W, 'tbl'):
         props = first(table, W, 'tblPr')
@@ -814,7 +820,23 @@ def add_missing_table_captions(package, ids, plan, renumber=True, *, source_titl
             prev = prev.previousSibling
         if prev is not None and prev.localName == 'p' and re.match(r'^\s*(?:\d+\.\s+)?(?:Таблица|Продолжение таблицы)\s+(?:[IVXLCDM]+[-–.]|[А-ЯЁA-Z]\.)?\d+', text(prev), re.I):
             continue
-        number += 1
+        # Stay inside NUMBER's five-digit grammar. A full namespace is
+        # reviewable, not permission to invent a sixth digit or reuse an ID.
+        if (prev is not None and prev.localName == 'p' and text(prev).strip() == '[Название таблицы]'
+                and value(first(first(prev, W, 'pPr'), W, 'pStyle')).endswith('FKTableCaption')):
+            continue
+        if len(reserved) >= 99999:
+            p = element(body, 'p')
+            body.insertBefore(p, table)
+            assign(p, ids['FKTableCaption'], keep_list=False, preserve_breaks=False)
+            p.appendChild(text_run(p, '[Название таблицы]'))
+            package.warnings.append('table_caption_missing')
+            added[p] = text(p)
+            continue
+        number = number % 99999 + 1
+        while number in reserved:
+            number = number % 99999 + 1
+        reserved.add(number)
         original = (source_titles or {}).get(table)
         reuse = original is not None and original[0] is prev and text(prev) == original[1]
         if reuse:

@@ -100,3 +100,42 @@ test('unproven table titles are editable and remain REVIEW after re-upload',asyn
     source=output;
   }
 });
+
+test('a missing table target cannot become a generated REF on re-upload', async ({page},info) => {
+  let source = info.outputPath('missing-target.docx');
+  mkdirSync(dirname(source), { recursive: true });
+  execFileSync('python3', ['-c', [
+    'from pathlib import Path',
+    'import sys',
+    'from tests.test_comparison_table_caption import make,p,table',
+    "Path(sys.argv[1]).write_bytes(make(p('См. таблицу 1.')+table([['Время'],['60']])))",
+  ].join('\n'), source]);
+  for (const n of [1,2]) {
+    const output = info.outputPath('round'+n+'.docx');
+    await page.goto('/gost/');
+    await page.getByLabel('Исходный документ').setInputFiles(source);
+    const action = page.getByRole('button', {name:'Оформить документ'});
+    await expect(action).toBeEnabled({timeout:30000});
+    await action.click();
+    const link = page.getByRole('link', {name:'Скачать DOCX'});
+    await expect(link).toBeVisible({timeout:30000});
+    await expect(page.getByText(/Таблицы № 2: замените/).first()).toBeAttached();
+    await expect(page.getByText(/Неоднозначные номера и ссылки сохранены/).first()).toBeAttached();
+    const ready = page.waitForEvent('download');
+    await link.click();
+    await (await ready).saveAs(output);
+    execFileSync('python3', ['-c', [
+      'from pathlib import Path',
+      'import sys',
+      'from tests.test_comparison_table_caption import captions,text,compare,tables,Package',
+      'from engine_py.fkgost.fields import field_instructions',
+      'a,b=[Path(x).read_bytes() for x in sys.argv[1:3]]',
+      'assert tables(Package(a))==tables(Package(b))',
+      'assert [text(n) for n in captions(b)]==["Таблица 2 – [Название таблицы]"]',
+      'assert compare(a,b)["status"]=="REVIEW"',
+      'assert "См. таблицу 1." in text(Package(b).document)',
+      'assert not any(c.strip().startswith("REF ") for c in field_instructions(Package(b).document))',
+    ].join('\n'), source, output]);
+    source = output;
+  }
+});

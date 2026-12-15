@@ -150,7 +150,7 @@ jobs:
   review_docx_safari:
     name: Safari real macOS review (DOCX-only; never deploys)
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'
-    runs-on: macos-26-intel
+    runs-on: macos-15-intel
     concurrency:
       group: fkgost-docx-safari-${{ github.head_ref }}
       cancel-in-progress: false
@@ -165,7 +165,7 @@ jobs:
         run: |
           test "${{ runner.environment }}" = "github-hosted"
           test "$(uname -m)" = x86_64
-          test "$(sw_vers -productVersion | cut -d. -f1)" = 26
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
           sw_vers
       - uses: actions/checkout@v4
         with:
@@ -309,7 +309,7 @@ jobs:
           npm run typecheck
           npm run build
           python -m scripts.pages_artifact record "$RUNNER_TEMP/android-pages.json"
-          python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["pages_sha256"]=="5947839f1612ec671f54d593021ab735060d915890fdff0c3fab3656f4d01bae"; assert p["core_sha256"]=="930df4fe7c7f4f59c6df9b4a5206d6b19116ed85bb8ec41da569f05de3605921"' "$RUNNER_TEMP/android-pages.json"
+          python -c 'import json,sys; p=json.load(open(sys.argv[1])); assert p["pages_sha256"]=="158743857aacc64a4b83adeb1bdf99b6bef13f3757e10bfcb1e5ea80ee5a7f34"; assert p["core_sha256"]=="7c53e91cb7952df24ce9ffd59bb9b799ce7b32c07c51916c718492b12181c26f"' "$RUNNER_TEMP/android-pages.json"
       - name: Boot genuine Android SDK emulator (not a physical phone)
         run: |
           set -euxo pipefail

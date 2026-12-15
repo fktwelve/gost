@@ -674,6 +674,9 @@ def compare(source, output):
     unfilled=[]
     for node in children(body(b),W,'p'):
         if not paragraph_style(node).endswith('FKTableCaption'):continue
+        if visible_text(node).strip()=='[Название таблицы]':
+            issue('table_caption_missing')
+            continue
         match=re.fullmatch(r'Таблица\s+([0-9]{1,5})\s*[–—-]\s*\[Название таблицы\]',visible_text(node).strip())
         if match:unfilled.append(match[1])
     if unfilled:issue('table_title_unconfirmed',numbers=unfilled,count=len(unfilled))
