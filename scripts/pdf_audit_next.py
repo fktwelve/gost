@@ -14,6 +14,7 @@ from engine_py.fkgost.opc import Package,W,M,children,first
 from engine_py.fkgost.analyze import visible_text
 from scripts.pdf_import import convert
 from scripts.pdf_math_audit import equation_evidence
+from scripts.pdf_text_paint import unverified_text_paint
 
 
 def compact(s):return ' '.join(s.split())
@@ -149,6 +150,105 @@ def _table_check(page, nodes, validated=None, source_ids=None):
     except Exception:
         if source_ids is not None:source_ids[None]+=1
         return True,None
+
+
+def _unassigned_grid_strokes(page, grids):
+    """Add a REVIEW if a stroked path is not a ruled edge of a verified grid.
+
+    The cell map proves editable words, not graphic marks. A line crossing a
+    cell or sitting outside all table rules is not automatically table ink.
+    Only finite straight segments and closed rectangular edges can be
+    assigned. This is additive; no verdict can improve because of it.
+    """
+    if not grids:
+        return 0
+    try:
+        # Keep each table separate. An edge spanning adjacent cells is OK;
+        # joining the end of one physical table to another is not.
+        tables = []
+        for grid in grids:
+            vertical, horizontal = set(), set()
+            for row in grid.rows:
+                for box in row.cells:
+                    if box is None:
+                        return 1
+                    x0,y0,x1,y1 = box
+                    vertical.update(((x0,y0,y1),(x1,y0,y1)))
+                    horizontal.update(((y0,x0,x1),(y1,x0,x1)))
+            tables.append((vertical,horizontal))
+
+        def edge(a,b):
+            for axis, constant, lo,hi in (
+                    (0,(a.x+b.x)/2,min(a.y,b.y),max(a.y,b.y)),
+                    (1,(a.y+b.y)/2,min(a.x,b.x),max(a.x,b.x))):
+                offset = abs(a[axis]-b[axis])
+                if not (offset <= .03 and hi-lo > .03):
+                    continue
+                # Allow up to 0.6 pt at ends/centre for stroke expansion and
+                # the subdivision of Writer's published rectangular borders.
+                tol = .6
+                for bands in tables:
+                    reach = lo
+                    spans = sorted((start,stop) for pos,start,stop in bands[axis]
+                                   if abs(pos-constant) <= tol)
+                    for start,stop in spans:
+                        if start > reach+tol:
+                            break
+                        if stop+tol < reach:
+                            continue
+                        reach = max(reach,stop)
+                        if reach >= hi-tol:
+                            return True
+            return False
+
+        def is_grid_path(path):
+            start = end = None
+            if not path['items'] or len(path['items']) > 1024:
+                return False
+            for item in path['items']:
+                kind = item[0]
+                if kind == 'l':
+                    a,b = item[1:]
+                    if not edge(a,b):
+                        return False
+                    if end != a:
+                        start = a
+                    end = b
+                elif kind in ('re','qu'):
+                    if kind == 're':
+                        r = item[1]
+                        vertices = (r.tl,r.tr,r.br,r.bl)
+                    else:
+                        q = item[1]
+                        vertices = (q.ul,q.ur,q.lr,q.ll)
+                    if not all(edge(a,b) for a,b in zip(vertices,vertices[1:]+vertices[:1])):
+                        return False
+                    start = end = None
+                else:
+                    return False
+            return not path.get('closePath') or start is None or start == end or edge(end,start)
+
+        paths = page.get_drawings()
+        if len(paths) > 2048:
+            return 1
+        pending = 0
+        for path in paths:
+            if path['type'] not in ('s','fs') or path.get('stroke_opacity') == 0:
+                continue
+            thickness = path['width']
+            if thickness is None or not math.isfinite(thickness) or thickness < 0:
+                pending += 1
+                continue
+            # A horizontal/vertical path has a zero-area geometry rectangle.
+            # Expand it before testing the page intersection. A white stroke
+            # may cover existing glyphs, so do not simply ignore light colors.
+            pad = max(.1,thickness/2)
+            painted = fitz.Rect(path['rect'])+(-pad,-pad,pad,pad)
+            if page.rect.intersects(painted) and not is_grid_path(path):
+                pending += 1
+        return pending
+    except Exception:
+        return 1
 
 
 def _signature(table):
@@ -340,6 +440,29 @@ def _frame_evidence(page,group,scope,signatures):
         return
 
 
+def grid_stroke_delivery_veto(source, output, native):
+    """Stop delivery of verified editable grids containing unclassified strokes.
+
+    Diagnostics may still inspect the candidate privately. Caller promises
+    not to write the tentative DOCX before this veto.
+    """
+    if not any(row.get('tables') for row in native):
+        return
+    pkg=Package(output)
+    body=first(pkg.document.documentElement,W,'body')
+    nodes=[n for n in children(body) if n.localName!='sectPr']
+    with fitz.open(stream=source,filetype='pdf') as pdf:
+        groups,_=_partition(nodes,len(pdf),[row['output_body_range'] for row in native],[])
+        for page,group in zip(pdf,groups):
+            if not any(n.localName=='tbl' for n in group):
+                continue
+            checked=[]
+            _table_check(page,group,checked)
+            if _unassigned_grid_strokes(page,checked):
+                raise ValueError(f'Страница {page.number+1}: внутри или рядом с таблицей есть '
+                                 'неподтверждённые штрихи. DOCX не создан.')
+
+
 def independent_pdf_audit(source, output, *, ranges=None):
     """Check page-local content only. A match never certifies visual fidelity."""
     p=Package(output);b=first(p.document.documentElement,W,'body')
@@ -390,6 +513,7 @@ def independent_pdf_audit(source, output, *, ranges=None):
             ca,cz=Counter(a),Counter(z)
             validated=[]
             mismatch,grids=_table_check(page,group,validated,source_ids)
+            unassigned_strokes=_unassigned_grid_strokes(page,validated)
             projection=None
             if grids or mismatch:
                 projection=_projection(page,group,validated,signatures,lines[i],scope,
@@ -397,9 +521,10 @@ def independent_pdf_audit(source, output, *, ranges=None):
             images=len(page.get_image_info())
             drawings=sum(len(n.getElementsByTagNameNS(W,'drawing')) for n in group)
             unknown=any(n.localName not in ('p','tbl') for n in group)
-            needs_review=bool(unsafe_pages[i] or scope not in ('explicit','source_spans') or missing or out_of_order
+            paint_risk=unverified_text_paint(page)
+            needs_review=bool(paint_risk or unsafe_pages[i] or scope not in ('explicit','source_spans') or missing or out_of_order
                            or a!=z or mismatch or not a or rotations[i] or page.rotation
-                           or images or drawings or possible_footers[i] or footers[i] or unknown)
+                           or images or drawings or possible_footers[i] or footers[i] or unknown or unassigned_strokes)
             # This diagnostic can add a REVIEW but never clear a legacy one.
             if projection and projection['external_flow']!='MATCH':needs_review=True
             report.append({'page':i+1,'horizontal_lines':len(lines[i]),'missing_or_visual_lines':missing,
@@ -409,6 +534,8 @@ def independent_pdf_audit(source, output, *, ranges=None):
                 'extra_token_count':sum((cz-ca).values()),'token_sequence_match':a==z,
                 'source_page_scope':scope,'possible_footer_preserved':len(possible_footers[i]),
                 'footer_candidates_omitted_from_text_audit':0,'repeated_footer_candidates':len(footers[i]),'review_required':needs_review})
+            if paint_risk:report[-1]['unverified_text_paint']=True
+            if unassigned_strokes:report[-1]['unassigned_grid_strokes']=unassigned_strokes
             math_proof=equation_evidence(page,group,scope)
             if math_proof:
                 report[-1]['math_evidence']=math_proof
@@ -448,10 +575,14 @@ def import_evidence(source, output, native):
     review=sorted(set(importer+independent+raster))
     blocked=[p['page'] for p in native if p.get('footer_export_blocked')]
     preserved=[p['page'] for p in native if p.get('preserved_footer_candidate')]
+    paint=[p['page'] for p in audit['pages'] if p.get('unverified_text_paint')]
+    strokes=[p['page'] for p in audit['pages'] if p.get('unassigned_grid_strokes')]
     return {'status':'REVIEW' if review else audit['status'],'layout_verified':audit['layout_verified'],
             **({'attachments_not_transferred':audit['attachments_not_transferred']} if audit.get('attachments_not_transferred') else {}),
             **({'unverified_margin_omission_export_blocked':blocked} if blocked else {}),
             **({'unverified_margin_preserved':preserved} if preserved else {}),
+            **({'unverified_text_paint_pages':paint} if paint else {}),
+            **({'unassigned_grid_stroke_pages':strokes} if strokes else {}),
             'pages':len(native),'review_pages':review,'native_review_pages':importer,
             'independent_review_pages':independent,'raster_pages':raster,
             'editable_tables':audit['editable_table_count'],'drawings':audit['drawing_count'],

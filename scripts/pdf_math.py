@@ -60,9 +60,26 @@ def linear(s):
             j=group_end(s,i+1);inside=s[i+2:j];slash=top_slash(inside)
             rad=el('radPr');hide=el('degHide');hide.set(qn('m:val'),'1');rad.append(hide)
             out.append(el('rad',rad,el('deg'),el('e',*( [fraction(inside[:slash],inside[slash+1:])] if slash is not None else linear(inside)))));i=j+1;continue
+        if c in '0123456789':
+            # A superscript belongs to the entire literal, not its final
+            # character. Preserve leading zeros and the physical separator.
+            literal=re.match(r'[0-9]+(?:[.,][0-9]+)*',s[i:])[0]
+            j=i+len(literal)
+            if j<len(s) and (s[j] in SUP or s[j] in SUB or s[j]=='^'):
+                # Do not infer a base from a list, a grouped/thousands
+                # separator, an adjacent identifier or a partial decimal.
+                if (literal.count('.')+literal.count(',')>1
+                        or ',' in literal and any(k in s[:i] for k in '([')
+                        or re.search(r'[0-9.,]\s+$',s[:i])
+                        or i and (s[i-1] in '.,_' or s[i-1].isalnum())):
+                    raise ValueError('ambiguous numeric base')
+            out.append(run(literal));i=j;continue
         if c in SUB or c in SUP or c=='^':
             if not out:raise ValueError('missing base')
             base=out.pop();j=i+1
+            if base.tag.endswith('}r') and not s[i-1].isalnum():
+                # Never raise a closing parenthesis or an operator alone.
+                raise ValueError('unsupported script base')
             if c=='^':
                 if j>=len(s) or s[j]!='(':raise ValueError('ambiguous exponent')
                 end=group_end(s,j);exp=s[j+1:end];slash=top_slash(exp);items=[fraction(exp[:slash],exp[slash+1:])] if slash is not None else linear(exp);j=end+1;tag='sSup';part='sup'

@@ -1,6 +1,6 @@
 name: Validate and deploy fkgost
 run-name: >-
-  ${{ github.event_name == 'push' && github.ref == 'refs/heads/review/docx-ba8440d' && 'FKGOST DOCX ba8440d + mobile and Safari QA (no deploy)' ||
+  ${{ github.event_name == 'push' && github.ref == 'refs/heads/review/docx-ba8440d' && 'FKGOST DOCX review + mobile and Safari QA (no deploy)' ||
       github.event_name == 'push' && github.ref == 'refs/heads/review/safari-xcuitest-9098709' && 'FKGOST Safari native picker only (no deploy)' ||
       github.event_name == 'push' && github.ref == 'refs/heads/review/docx-9098709' && 'FKGOST DOCX 9098709 + Android QA (no deploy)' ||
       github.event_name == 'pull_request' && 'FKGOST review QA (no deploy)' || 'FKGOST validation / Pages' }}
@@ -154,6 +154,50 @@ jobs:
       - uses: actions/configure-pages@v5
       - id: deployment
         uses: actions/deploy-pages@v4
+  verify_public_pages:
+    name: Verify published bytes and download a test DOCX
+    needs: deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: validation-results
+          path: ${{ runner.temp }}/fkgost-validation
+      - run: python -m pip install -r requirements-pdf.txt
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Match the admitted manifest and test the public browser flow
+        env:
+          RELEASE_MODE: ${{ inputs.release_mode }}
+        run: |
+          set -euo pipefail
+          case "$RELEASE_MODE" in
+            docx-only) name=fkgost-pages-docx-only.json ;;
+            pdf-demo) name=fkgost-pages.json ;;
+            *) exit 2 ;;
+          esac
+          mapfile -t manifests < <(find "$RUNNER_TEMP/fkgost-validation" -name "$name" -type f)
+          test "${#manifests[@]}" -eq 1
+          python -m scripts.verify_live_pages "${manifests[0]}" --mode "$RELEASE_MODE" --output "$RUNNER_TEMP/fkgost-public-smoke"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-pages-smoke
+          path: ${{ runner.temp }}/fkgost-public-smoke
+          if-no-files-found: ignore
   review_docx_safari:
     name: Safari real macOS review (DOCX-only; never deploys)
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'

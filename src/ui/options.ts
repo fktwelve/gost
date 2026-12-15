@@ -50,6 +50,8 @@ export const warningLabels: Record<string, string> = {
   "scientific_indices_changed": "Изменились верхние или нижние индексы. Выдача результата остановлена.",
   "equation_label_changed": "Изменился номер одной или нескольких формул. Проверьте нумерацию и ссылки.",
   "heading_numbering_preserved_review": "Исходные номера разделов сохранены там, где автоматическая нумерация дала бы другие номера.",
+  "compound_caption_preserved": "Составные номера таблиц и рисунков сохранены. Проверьте ссылки на них в Word.",
+  "caption_identifier_changed": "Изменился составной номер таблицы или рисунка. Выдача результата остановлена.",
   "heading_identifier_changed": "Не удалось подтвердить, что номера разделов сохранились. Проверьте разделы и ссылки на них.",
   "external_hyperlinks_added": "Появились дополнительные внешние гиперссылки. Проверьте документ.",
   "external_hyperlinks": "Внешние гиперссылки сохранены. Обращения к ним при обработке не выполнялись.",
@@ -115,8 +117,9 @@ export const warningLabels: Record<string, string> = {
 export function warningText(code: string): string {
   const key = code.replace(/^Контроль:\s*/, '');
   if (Object.prototype.hasOwnProperty.call(warningLabels, key)) return warningLabels[key];
-  const pending = /^table_title_unconfirmed:([0-9]+(?:,[0-9]+)*)(\+?)$/.exec(key);
-  if (pending) {
+  const pending = /^table_title_unconfirmed:([^+]+)(\+?)$/.exec(key);
+  const number = /^(?:[А-ЯЁA-Z]\.)?[0-9]{1,5}(?:[.-][0-9]{1,5})*[А-ЯЁA-Z]?$/i;
+  if (pending && pending[1].split(',').every(id => number.test(id))) {
     const nums = pending[1].split(',').join(', ') + (pending[2] ? ' и далее' : '');
     return 'Таблицы № ' + nums + ': добавьте названия в Word.';
   }

@@ -176,3 +176,41 @@ test('a tab before a fixed signature does not hide a missing font size', async (
     'assert [x["code"] for x in compare(a,b)["issues"]]==[CODE]',
   ].join('\n'),input,output]);
 });
+
+test('the full chapter number survives download, diagnostics and re-upload', async ({page},info) => {
+  let source = info.outputPath('chapter.docx');
+  mkdirSync(dirname(source), {recursive:true});
+  execFileSync('python3', ['-c', [
+    'from pathlib import Path',
+    'import sys',
+    'from tests.test_unresolved_table_reference import make, p, grid',
+    "Path(sys.argv[1]).write_bytes(make(p('См. таблицу 7.2.') + p('Таблица 7.2 – Давление') + grid() + p('Проверка.') + p('Таблица 7.3') + grid()))",
+  ].join('\n'), source]);
+  for (const n of [1,2]) {
+    const output = info.outputPath('chapter-result' + n + '.docx');
+    await page.goto('/gost/');
+    await page.getByLabel('Исходный документ').setInputFiles(source);
+    const action = page.getByRole('button', {name:'Оформить документ'});
+    await expect(action).toBeEnabled({timeout:30000});
+    await action.click();
+    const link = page.getByRole('link', {name:'Скачать DOCX'});
+    await expect(link).toBeVisible({timeout:30000});
+    await expect(page.locator('.output')).toContainText('Составные номера таблиц и рисунков сохранены');
+    await expect(page.locator('.output')).toContainText('Таблицы № 7.3: добавьте названия');
+    const ready = page.waitForEvent('download');
+    await link.click();
+    await (await ready).saveAs(output);
+    execFileSync('python3', ['-c', [
+      'from pathlib import Path',
+      'import sys',
+      'from tests.test_compound_caption_ids import lines, compare, tables, Package, field_instructions',
+      'a,b = [Path(x).read_bytes() for x in sys.argv[1:3]]',
+      'assert tables(Package(a)) == tables(Package(b))',
+      'assert compare(a,b)["status"] == "REVIEW"',
+      'assert lines(b).count("Таблица 7.2 – Давление") == 1',
+      'assert all(lines(b).count(t) == 1 for t in ("См. таблицу 7.2.", "Таблица 7.3"))',
+      'assert not any("FKTable" in code for code in field_instructions(Package(b).document))',
+    ].join('\n'), source, output]);
+    source = output;
+  }
+});

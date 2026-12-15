@@ -498,7 +498,7 @@ def fit_captioned_pairs(package, profile):
     save(package, package.main, package.document)
 
 def object_spacing(package, ids, enabled):
-    from .references import run_segment, trimmed_run
+    from .references import LITERAL_ID, run_segment, trimmed_run
     body = first(package.document.documentElement, W, "body")
     blocks = children(body)
     captions = {}
@@ -513,7 +513,7 @@ def object_spacing(package, ids, enabled):
         if node.localName != "p":
             continue
         label = text(node)
-        caption = re.match(r"^\s*(?:\d+\.\s+)?(Таблица|Рисунок)\s+(?:[IVXLCDM]+[-–.]|[А-ЯA-Z]\.)?\d+\b", label, re.I)
+        caption = re.match(r"^\s*(?:\d+\.\s+)?(Таблица|Рисунок)\s+" + LITERAL_ID + r"\b", label, re.I)
         if caption:
             table = caption.group(1).lower() == "таблица"
             if ("tables" if table else "drawings") not in enabled:

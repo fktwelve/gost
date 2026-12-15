@@ -4,9 +4,10 @@ from .opc import W,M,WP,C,children,first
 from .word import ensure,remove,value,save,element
 from .fields import text_run,has_field
 from .styles import formatting
+from .references import LITERAL_ID
 from .analyze import text,visible_text,find_cover,protected_front,paragraph_style,bibliography_heading
 
-CAP=re.compile(r'^\s*(таблица|табл\.?|рисунок|рис\.?)\s*№?\s*((?:[А-ЯЁA-Z]\.|[IVXLCDM]+[-–.])?\d+)\s*(?:[.\-–—:/]\s*)?(.*)$',re.I)
+CAP=re.compile(r'^\s*(таблица|табл\.?|рисунок|рис\.?)\s*№?\s*('+LITERAL_ID+r')\s*(?:[.\-–—:/]\s*)?(.*)$',re.I)
 EQ=re.compile(r'^\s*(?:форм\.?\s*|№\s*)?[\[(]?\s*(\d{1,5})\s*[\])]?\.?\s*$',re.I)
 HEAD=re.compile(r'^(\s*\d{1,3}(?:\.\d{1,3})*)(?:[.)])?\s+(\S.*)$')
 
@@ -243,6 +244,17 @@ def visual_contract(pkg,profile):
             continue
         for p in ([block] if block.localName=='p' else list(block.getElementsByTagNameNS(W,'p'))):
             style=paragraph_style(p);t=text(p); pp=ensure(p,'pPr');cell=block.localName=='tbl';cap=CAP.fullmatch(t.strip()); cont=bool(re.match(r'^Продолжение таблицы\s+',t,re.I)); fig=picture(p)
+            # A numbered list item can itself be an explicit table caption.
+            # Keep its original ordinal and title; never promote ordinary prose.
+            ordered_prefix = None
+            if not cell and not cap and re.fullmatch(r'(?:FK_)*FKTableCaption', style):
+                label = re.match(r'^\s*\d+\.\s+(Таблица\s+'+LITERAL_ID+r')(?=\s+[–—-]\s+\S)', t, re.I)
+                next_block = p.nextSibling
+                while next_block is not None and next_block.nodeType != next_block.ELEMENT_NODE:
+                    next_block = next_block.nextSibling
+                if label and next_block is not None and (next_block.namespaceURI, next_block.localName) == (W,'tbl'):
+                    cap = CAP.fullmatch(t[label.start(1):].strip())
+                    ordered_prefix = label
             toc=bool(re.search(r'TOC[1-9]$',style)); header=style.endswith('FKTOCHeader'); heading=style in roles and not toc and not header
             eq=bool(p.getElementsByTagNameNS(M,'oMath')) and bool(EQ.fullmatch(t.strip()))
             remove(pp,'shd','pBdr','mirrorIndents','contextualSpacing')
@@ -254,13 +266,25 @@ def visual_contract(pkg,profile):
                 if cell or fig or eq:ensure(pp,'pageBreakBefore',{'val':0})
             if eq:
                 remove(pp,'tabs');add_tab(pp,profile['object_width_twips']//2,'center');add_tab(pp,profile['object_width_twips'],'right')
-                # Existing field runs and bookmarks remain; rebuild tabs only.
+                # Reuse our exact tab runs in place. Removing only the tab
+                # left an extra empty formatted run on every repeat. Never
+                # delete pre-existing empty runs, field marks or bookmarks.
+                math=first(p,M,'oMath')
+                left=math.previousSibling if math is not None else None
+                right=math.nextSibling if math is not None else None
+                tab=element(p,'r');tab.appendChild(element(tab,'tab'))
+                plain=tab.toxml()
+                run_format(ensure(tab,'rPr'))
+                known=(plain,tab.toxml())
+                kept=[]
                 for r in children(p,W,'r'):
-                    remove(r,'tab')
-                math=next((x for x in children(p) if x.namespaceURI==M and x.localName=='oMath'),None)
+                    if (r is left or r is right) and r.toxml() in known:
+                        kept.append(r)
+                    else:
+                        remove(r,'tab')
                 if math is not None:
-                    for anchor in (math,math.nextSibling):
-                        r=element(p,'r');r.appendChild(element(r,'tab'));p.insertBefore(r,anchor)
+                    for current,anchor in ((left,math),(right,right)):
+                        if current not in kept:p.insertBefore(tab.cloneNode(True),anchor)
             if not (cell or cap or cont or fig or eq or heading or toc or header) and not re.search(r'FKTitle|FKBlank|FKBibliography',style):
                 remove(pp,'ind');ensure(pp,'ind',{'left':0,'right':0,'firstLine':profile['first_line_twips']});ensure(pp,'jc',{'val':'both'});ensure(pp,'spacing',{'before':0,'after':0,'line':360,'lineRule':'auto','beforeAutospacing':0,'afterAutospacing':0});ensure(pp,'pageBreakBefore',{'val':0})
             if header or t.strip().casefold()=='содержание':
@@ -280,7 +304,7 @@ def visual_contract(pkg,profile):
             shift=_inline_crop_shift(pkg,p) if not (cell or cap or cont or fig or eq or heading or toc or header) else None
             offset=0
             # Caption label only: previous pass already splits runs; detect prefix length.
-            prefix=re.match(r'^\s*(?:Таблица|Рисунок|Продолжение таблицы)\s+(?:[А-ЯЁA-Z]\.)?\d+',t,re.I)
+            prefix=ordered_prefix or re.match(r'^\s*(?:Таблица|Рисунок|Продолжение таблицы)\s+'+LITERAL_ID,t,re.I)
             for run in p.getElementsByTagNameNS(W,'r'):
                 # Native OMML's internal Word runs, if any, are protected.
                 ancestor=run.parentNode;inside=False

@@ -10,11 +10,17 @@ from .styles import assign
 from .word import element, ensure, save, value
 
 NUMBER = r"(?:[А-ЯЁA-Z]\.)?\d{1,5}"
-CAPTION = re.compile(r"^\s*(Таблица|Рисунок)\s+(" + NUMBER + r")(?=\s|[-–—.:]|$)", re.I)
+# Literal identifiers can be richer than Word's integer SEQ. Never take
+# only the first component as a target or turn its suffix into a title.
+LITERAL_ID = r"(?:[А-ЯЁA-Z]\.|[IVXLCDM]+[-–.])?\d+(?:[.-]\d+)*(?:[А-ЯЁA-Z]\b)?"
+COMPOUND_MENTION = re.compile(
+    r"(?<!\w)(таблиц(?:а|е|у|ы|ей)|рисун(?:ок|ке|ка|ку|ком))\s+"
+    r"(?:№\s*)?\(?(?:[А-ЯЁA-Z]\.)?\d+(?:[.-]\d|[А-ЯЁA-Z]\b)", re.I)
+CAPTION = re.compile(r"^\s*(Таблица|Рисунок)\s+(" + NUMBER + r")(?![.-]\d)(?=\s|[-–—.:]|$)", re.I)
 EQUATION = re.compile(r"^\s*\((" + NUMBER + r")\)\s*$", re.I)
 REFERENCE = re.compile(
     r"(?<!\w)(таблиц(?:а|е|у|ы|ей)|рисун(?:ок|ке|ка|ку|ком)|формул(?:а|е|у|ы|ой))"
-    r"([ \u00a0]+)(?:\((" + NUMBER + r")\)|(" + NUMBER + r")(?!\.\d))(?!\w)", re.I
+    r"([ \u00a0]+)(?:\((" + NUMBER + r")\)|(" + NUMBER + r")(?![.-]\d))(?!\w)", re.I
 )
 APPENDIX = re.compile(r"^\s*Приложение\s+([А-ЯЁA-Z])\s*$", re.I)
 SECTION = {"table": "Table", "figure": "Figure", "equation": "Equation"}
@@ -138,6 +144,10 @@ def map_references(package, profile=None):
         appendix = APPENDIX.fullmatch(content)
         if appendix:
             scope = appendix.group(1).upper()
+        # No automatic sequence for a family with chapter-scoped labels,
+        # ranges or letter suffixes. Other object families stay independent.
+        for mention in COMPOUND_MENTION.finditer(content):
+            blocked.add(family(mention[1]))
         if (caption := CAPTION.match(content)) is not None:
             category = family(caption.group(1))
             # Previously exported placeholders can already carry a number

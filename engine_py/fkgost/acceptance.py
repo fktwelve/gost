@@ -731,9 +731,24 @@ def caption_relocations(source, output):
     return verified
 
 
+def _compound_caption_ids(pkg):
+    """Keep ordered literal IDs even when the generic token audit strips labels."""
+    pattern = re.compile(
+        r'^\s*(табл(?:ица)?\.?|рис(?:унок)?\.?)\s*№?\s*'
+        r'((?:[А-ЯЁA-Z]\.)?\d+(?:(?:[.-]\d+)+[А-ЯЁA-Z]?|[А-ЯЁA-Z]))\b', re.I)
+    return [('table' if m[1].casefold().startswith('табл') else 'figure', m[2])
+            for n in children(body(pkg), W, 'p') if (m := pattern.match(visible_text(n)))]
+
+
 def compare(source, output):
     a,b=source if isinstance(source,Package) else Package(source),output if isinstance(output,Package) else Package(output); issues=[]
     def issue(code, severity='review', **detail): issues.append(dict(code=code,severity=severity,**detail))
+    literal = _compound_caption_ids(a)
+    if literal != _compound_caption_ids(b):
+        issue('caption_identifier_changed', 'error')
+    elif literal:
+        # Preserving a label is not proof of a working cross-reference.
+        issue('compound_caption_preserved')
     # A protected form can include a signed table or fixed-length signature
     # line. Do not silently certify their inherited or non-profile typography.
     from .analyze import protected_front
@@ -783,7 +798,8 @@ def compare(source, output):
         # Some author captions contain only the numbered label. Preserve
         # that label (and its references), but never certify an absent title.
         match=re.fullmatch(
-            r'Таблица\s+([0-9]{1,5})(?:\s*[–—.:-])?(?:\s*\[Название таблицы\])?',
+            r'Таблица\s+((?:[А-ЯЁA-Z]\.)?[0-9]{1,5}(?:[.-][0-9]{1,5})*[А-ЯЁа-яёA-Za-z]?)'
+            r'(?:\s*[–—.:-])?(?:\s*\[Название таблицы\])?',
             visible_text(node).strip(),
         )
         if match:unfilled.append(match[1])

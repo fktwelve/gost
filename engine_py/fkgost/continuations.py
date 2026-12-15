@@ -9,7 +9,9 @@ from .page_model import Model,protected_table,apply_image_plan
 
 
 
-CAPTION_NUMBER = r"((?:[А-ЯЁA-Z]\.)?\d+)\b"
+# The continuation must have the complete source ID (7.2, not 7).
+# Do not split unsupported suffixes such as 7.2а at the first period.
+CAPTION_NUMBER = r"((?:[А-ЯЁA-Z]\.)?\d+(?:[.-]\d+)*)\b(?![.-]\d)"
 CONTINUATION = re.compile(r"^\s*Продолжение таблицы\s+"+CAPTION_NUMBER,re.I)
 TABLE_CAPTION = re.compile(r"^\s*Таблица\s+"+CAPTION_NUMBER,re.I)
 
@@ -83,7 +85,7 @@ def add_continuations(pkg,profile):
         cap=table.previousSibling
         while cap is not None and cap.nodeType!=cap.ELEMENT_NODE:cap=cap.previousSibling
         if cap is None or cap.localName!='p':continue
-        match=re.match(r'^\s*(?:Таблица|Продолжение таблицы)\s+((?:[А-ЯЁA-Z]\.)?\d+)\b',text(cap),re.I)
+        match=TABLE_CAPTION.match(text(cap)) or CONTINUATION.match(text(cap))
         if not match:continue
         # Already fragmented groups are not candidates for a second split.
         # A new split here would create another continuation caption/header on

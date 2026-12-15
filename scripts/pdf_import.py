@@ -840,7 +840,8 @@ def check_delivery(pdf, *, diagnostic=False):
                 raise ValueError(f'Страница {i+1}: есть аннотации или поля формы. Выдача DOCX без них остановлена.')
             issues['unsupported_markup']=True
         hidden=[]
-        for span in page.get_texttrace():
+        traces=page.get_texttrace()
+        for span in traces:
             if (span['type'] in (0,1) and span['opacity']==1 and not span.get('layer')
                     and span['color'] and min(span['color'])<1):continue
             hidden.extend(fitz.Rect(box) for code,_,_,box in span['chars'] if not chr(code).isspace())
@@ -848,6 +849,13 @@ def check_delivery(pdf, *, diagnostic=False):
             if not diagnostic:
                 raise ValueError(f'Страница {i+1}: есть скрытый или неоднозначный текстовый слой. Импорт остановлен.')
             issues['_hidden']=hidden
+        try:from .pdf_text_paint import unverified_text_paint
+        except ImportError:from pdf_text_paint import unverified_text_paint
+        if unverified_text_paint(page,traces):
+            if not diagnostic:
+                raise ValueError(f'Страница {i+1}: не подтверждена видимость текста под заливкой '
+                                 'или изображением. DOCX не создан.')
+            issues['unverified_text_paint']=True
         if issues:result[i]=issues
     return result
 
@@ -1048,6 +1056,11 @@ def convert(source, *, delivery=False):
         # Keep all remaining breaks: geometry alone cannot prove word boundaries.
     buf=BytesIO();doc.save(buf);data=buf.getvalue()
     if len(data)>MAX_OUTPUT:raise ValueError('Импортированный DOCX превышает 20 МБ. Разделите PDF на части.')
+    if delivery and any(p['tables'] for p in report):
+        # The offline CLI, native upload and direct importer share this veto.
+        # Private diagnostics may still inspect the tentative edited cells.
+        from scripts.pdf_audit_next import grid_stroke_delivery_veto
+        grid_stroke_delivery_veto(source,data,report)
     return data,report
 
 if __name__=='__main__':
