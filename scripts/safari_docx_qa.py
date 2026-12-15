@@ -15,8 +15,8 @@ from urllib.error import HTTPError, URLError
 from urllib.request import ProxyHandler, Request, build_opener
 import zipfile
 
-EXPECTED_PAGES = "8daf67e2b4522fbdb2767c91153ba295bd41d0d87ea67b2d02081b3687648bc4"
-EXPECTED_CORE = "f2e515201a61fa5bb8f48f23fd3e189046761cc5236320a22f501b08099d1cae"
+EXPECTED_PAGES = "5947839f1612ec671f54d593021ab735060d915890fdff0c3fab3656f4d01bae"
+EXPECTED_CORE = "930df4fe7c7f4f59c6df9b4a5206d6b19116ed85bb8ec41da569f05de3605921"
 BASE = "http://127.0.0.1:4173/gost/"
 HTTP = build_opener(ProxyHandler({}))
 
@@ -184,7 +184,7 @@ def main():
             "Run only on the review macOS Actions runner")
     manifest = json.loads(args.manifest.read_bytes())
     require(manifest["pages_sha256"] == EXPECTED_PAGES and manifest["core_sha256"] == EXPECTED_CORE,
-            "Build did not match the pinned fc24359 DOCX-only bytes")
+            "Build did not match the pinned V3 DOCX-only bytes")
     sys.path.insert(0, str(Path.cwd()))
     import pymupdf
     from tests.test_references import report
@@ -276,6 +276,9 @@ def main():
             check=True, capture_output=True, text=True)
         require(json.loads(checked.stdout).get("status") == "PASS", "Independent DOCX validator did not pass")
         evidence = {"status": "PASS", "scope": "review QA; not release approval",
+                    "candidate_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+                    "workflow_run_id": os.environ["GITHUB_RUN_ID"],
+                    "workflow_run_attempt": os.environ["GITHUB_RUN_ATTEMPT"],
                     "browser": "Safari", "browser_version": version, "platform": platform.platform(),
                     "pages_sha256": EXPECTED_PAGES, "core_sha256": EXPECTED_CORE,
                     "input_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
