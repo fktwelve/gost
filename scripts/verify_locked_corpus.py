@@ -64,6 +64,10 @@ def write_json(path, data):
 
 def suite_report(log, exit_code):
     text = log.read_text(encoding='utf-8', errors='replace')
+    # PyMuPDF emits this informational line on buffered stdout after
+    # unittest's final stderr verdict. Keep every other diagnostic intact.
+    notice = 'Consider using the pymupdf_layout package for a greatly improved page layout analysis.'
+    text = '\n'.join(line for line in text.splitlines() if line != notice)
     totals = re.findall(r'^Ran (\d+) tests? in ', text, re.MULTILINE)
     total = int(totals[-1]) if len(totals) == 1 else 0
     skipped = sum(int(s) for s in re.findall(r'\bskipped=(\d+)\b', text))

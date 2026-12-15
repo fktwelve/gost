@@ -309,6 +309,22 @@ def _fill_cache(package, pages, profile):
     from .styles import formatting
     from .fields import instruction_groups
     count=0
+    # A user style can have an arbitrary (even numeric) id. StyleManager
+    # recognises the paragraph by name. Resolve aliases lazily, once per pass.
+    toc_aliases=None
+    def generated_toc_style(ident):
+        nonlocal toc_aliases
+        if re.fullmatch(r'(?:FK_)*(?:FK_R6_)?TOC[1-9]',ident,re.I):
+            return True
+        if not ident:
+            return False
+        if toc_aliases is None:
+            from .word import rel_part
+            part=rel_part(package,'styles')
+            styles=children(package.dom(part).documentElement,W,'style') if part else ()
+            toc_aliases={value(s,'styleId') for s in styles if value(s,'type')=='paragraph'
+                         and re.fullmatch(r'(?:Содержание|TOC) [1-3]',value(first(s,W,'name')),re.I)}
+        return ident in toc_aliases
     for anchor,target in native_numeric_page_targets(package):
         if anchor not in pages:continue
         new=str(pages[anchor])
@@ -368,6 +384,13 @@ def _fill_cache(package, pages, profile):
                     props=ensure(replacement,'rPr')
                     formatting(props,profile['font'],profile['font_half_points'])
                     for tag,val in [('i',0),('iCs',0),('b',0),('bCs',0),('u','none'),('highlight','none'),('caps',0),('smallCaps',0)]:ensure(props,tag,{'val':val})
+                    # These result runs are created after visual_contract. Match
+                    # its strike defaults now, only on our linked TOC rows.
+                    if (not native and parent.namespaceURI==W and parent.localName=='p'
+                            and generated_toc_style(paragraph_style(parent))
+                            and any(value(link,'anchor')==m[1] for link in children(parent,W,'hyperlink'))):
+                        for tag in ('strike','dstrike'):
+                            ensure(props,tag,{'val':0})
                     parent.insertBefore(replacement,run);count+=1;break
                 if native and (kind=='begin' or (separated and (run.namespaceURI!=W or run.localName!='r' or any(n.localName not in {'rPr','t'} for n in children(run))))):break
                 if separated:targets.extend(children(run,W,'t'))

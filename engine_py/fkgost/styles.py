@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-from .analyze import analyze_package, text
+from .analyze import analyze_package, directly_bold_heading, text
 from .opc import M, W, children, first
 from .word import attr, element, ensure, insert, related_xml, remove, save, value
 
@@ -285,7 +285,10 @@ def strip_simple_prefix(node, prefix):
 
 def apply_styles(package, profile, analysis=None, overrides=None, drawings=True):
     analysis = analysis or analyze_package(package)
-    ids = StyleManager(package, profile).apply()
+    manager = StyleManager(package, profile)
+    ids = manager.apply()
+    defaults = [value(s, "styleId") for s in children(manager.root, W, "style")
+                if value(s, "type") == "paragraph" and value(s, "default") not in {"", "0", "false", "off"}]
     body = first(package.document.documentElement, W, "body")
     blocks = children(body)
     heading_num = None
@@ -342,6 +345,13 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             ensure(props, "jc", {"val": "both"})
         elif role in {"paragraph", "blank"}:
             assign(node, ids["Normal" if role == "paragraph" else "FKBlank"])
+        elif (role == "candidate_heading" and ids["Normal"] == "Normal" and defaults == ["Normal"]
+              and first(first(node, W, "pPr"), W, "pStyle") is None
+              and directly_bold_heading(node, text(node).strip())):
+            # A visual-only candidate loses direct bold on export. Make its
+            # implicit default explicit now, as a second pass would. Do not
+            # change recognition, promote a heading or replace authored styles.
+            ensure(ensure(node, "pPr"), "pStyle", {"val": "Normal"})
         elif role == "math":
             assign(node, ids["FKEquation"])
             if node.getElementsByTagNameNS(M, "oMathPara"):

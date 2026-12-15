@@ -1,4 +1,6 @@
 """Verify workflow sequencing without deploying or opening live user data."""
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import subprocess
@@ -25,9 +27,20 @@ class ReleaseAutomationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "receipt"
             argv = ["verify_candidate", "--mode", "docx-only", "--output", str(out)]
-            with patch.object(sys, "argv", argv), patch.object(subprocess, "run", run):
+            # Keep simulated release messages inside the test, not after
+            # unittest's verdict in a combined private-suite log.
+            stdout, stderr = StringIO(), StringIO()
+            with patch.object(sys, "argv", argv), patch.object(subprocess, "run", run), \
+                 redirect_stdout(stdout), redirect_stderr(stderr):
                 code = verify_candidate.main()
             receipt = json.loads((out / "receipt.json").read_text())
+            expected = [stage["stage"] for stage in receipt["stages"]]
+            if reject_gate:
+                self.assertEqual(stderr.getvalue(), f"HOLD: release-gate. See {out.resolve()}\n")
+            else:
+                self.assertEqual(stderr.getvalue(), "")
+                expected.append("Release gate passed. No deployment was performed.")
+            self.assertEqual(stdout.getvalue().splitlines(), expected)
         self.assertEqual(code, int(reject_gate))
         self.assertEqual(receipt["state"], "HOLD" if reject_gate else "GATE_PASSED_NOT_PUBLISHED")
         preview = next(i for i, stage in enumerate(receipt["stages"]) if stage["stage"] == "preview-build")
@@ -62,7 +75,9 @@ class ReleaseAutomationTest(unittest.TestCase):
                  patch.object(verify_live_pages, "checked_inventory",
                               return_value={"index.html": "exact"}), \
                  patch.object(verify_live_pages, "verify_file", side_effect=ValueError("old index")), \
-                 patch.object(subprocess, "run") as browser:
+                 patch.object(subprocess, "run") as browser, \
+                 redirect_stdout(StringIO()) as stdout:
                 self.assertEqual(verify_live_pages.main(), 1)
+            self.assertEqual(stdout.getvalue(), "LIVE CHECK FAILED: old index\n")
             browser.assert_not_called()
             self.assertEqual((out / "live-error.txt").read_text(), "old index\n")
