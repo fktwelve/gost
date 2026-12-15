@@ -54,7 +54,7 @@ function writerGrid(f: number[], a: PDFOperatorList['argsArray'], clip: number):
   return {first,last,xs,ys};
 }
 
-export type WriterSection = { start:number; clip:number; resume:number; mcid:number; grid?:WriterGrid };
+export type WriterSection = { start:number; clip:number; resume:number; mcid:number; grid?:WriterGrid; whiteInsetClip?:readonly number[] };
 
 /** Recognize only the fully scoped Writer sequence; the second page clip
  * cannot be skipped on ordinary pages. Its shape is checked by the caller.
@@ -87,11 +87,27 @@ export function writerSection({fnArray:f,argsArray:a}: PDFOperatorList): WriterS
  * page, with clipping, compositing and masks still active, not an XObject
  * detached from the page. A differing channel is a refusal, not tolerance.
  */
-async function visibleWriterPixels(page: PDFPageProxy, p: Placement, source: Pixels, signal: AbortSignal) {
+async function visibleWriterPixels(page: PDFPageProxy, p: Placement, source: Pixels, signal: AbortSignal,
+                                   whiteInsetClip?:readonly number[]) {
   const {px,py,x,y,width,height}=p;
   if (source.kind !== ImageKind.RGB_24BPP || px < 8 || py < 8 || px*py > 1_800_000
       || Math.max(px,py) > 4096 || source.width !== px || source.height !== py
       || source.data?.length !== px*py*3 || Math.abs(width*py/px-height) > .01) unsupported();
+  if (whiteInsetClip) {
+    // At least the complete two-pixel perimeter is opaque source white.
+    // Model pixel areas, not sample centres, so the first coloured pixel is
+    // at least one full source pixel inside the active rectangular clip.
+    const [l,b,r,t]=whiteInsetClip, dx=width/px, dy=height/py;
+    if (l > x+dx || b > y+dy || r < x+width-dx || t < y+height-dy) unsupported();
+    let ink=false;
+    for (let j=0; j<py; j++) for (let i=0; i<px; i++) {
+      const k=(j*px+i)*3;
+      if (source.data[k]===255 && source.data[k+1]===255 && source.data[k+2]===255) continue;
+      if (j<2 || j>=py-2 || i<2 || i>=px-2) unsupported();
+      ink=true;
+    }
+    if (!ink) unsupported();
+  }
   const canvas=document.createElement('canvas');
   canvas.width=px;canvas.height=py;
   try {
@@ -207,7 +223,7 @@ export async function isolatedFigures(page: PDFPageProxy, ops: PDFOperatorList, 
   for (const p of placements(ops, w, h, items, writer)) {
     const pixels = await readPixels(page, p.id, signal);
     signal.throwIfAborted();
-    const png = await encode(writer ? await visibleWriterPixels(page,p,pixels,signal) : pixels,p);
+    const png = await encode(writer ? await visibleWriterPixels(page,p,pixels,signal,writer.whiteInsetClip) : pixels,p);
     signal.throwIfAborted();
     bytesLeft -= png.size;
     if (bytesLeft < 0) unsupported();

@@ -60,6 +60,7 @@ jobs:
       - run: node --experimental-strip-types scripts/test_pdf_grid.mjs
       - run: npm ci
       - run: npm run typecheck
+      - run: node --experimental-strip-types scripts/test_worker_idle.mjs
       - run: npx playwright install --with-deps chromium webkit firefox
       - name: Check opt-in loopback PDF preview
         env:

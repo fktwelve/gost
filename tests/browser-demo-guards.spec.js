@@ -251,3 +251,109 @@ test('masks, duplicate ink, shifted units and attachments never leak into a part
     'assert sum(p.text=="Safe first page." for p in d.paragraphs)==1',
   ].join('\n'),out]);
 });
+
+// Emit the relevant tagged Writer paint sequence without installing Writer.
+// The .10 pt inset exceeds the original .08 pt path. The file is generated
+// anew by the same test for every browser; no private or checked-in PDF.
+function writerInset(kind) {
+  return execFileSync('python3',['-B','-c',[
+    'import fitz,sys',
+    'kind=sys.argv[1]; d=fitz.open()',
+    'p=d.new_page(width=612,height=792)',
+    'p.insert_text((60,65),"Safe first page.")',
+    'p=d.new_page(width=612,height=792); q=p.xref',
+    'def obj(s="<<>>"):',
+    '    i=d.get_new_xref();d.update_object(i,s);return i',
+    'font=obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")',
+    'image=obj("<< /Type /XObject /Subtype /Image /ColorSpace /DeviceRGB /Width 160 /Height 96 /BitsPerComponent 8 >>")',
+    'rgb=bytearray([255]*(160*96*3))',
+    'for y in range(10,83):',
+    '    for x in range(18,115):',
+    '        if (x+y)%11>1: rgb[(y*160+x)*3:(y*160+x)*3+3]=bytes((24+y,63+x,183))',
+    'if kind=="ink": rgb[240:243]=bytes((220,40,0))',
+    'd.update_stream(image,bytes(rgb))',
+    'resources=obj(f"<< /Font << /F1 {font} 0 R >> /XObject << /Im1 {image} 0 R >> >>")',
+    'contents=obj(); st=obj(); parent=obj(); doc=obj(); a=obj(); pp=obj(); f=obj(); b=obj()',
+    'd.xref_set_key(q,"Resources",f"{resources} 0 R");d.xref_set_key(q,"Contents",f"{contents} 0 R");d.xref_set_key(q,"StructParents","0")',
+    'd.xref_set_key(d.pdf_catalog(),"MarkInfo","<< /Marked true >>");d.xref_set_key(d.pdf_catalog(),"StructTreeRoot",f"{st} 0 R")',
+    'd.update_object(st,f"<< /Type /StructTreeRoot /ParentTree {parent} 0 R /RoleMap << /Standard /P >> /K [{doc} 0 R] >>")',
+    'd.update_object(parent,f"<< /Nums [0 [{a} 0 R {f} 0 R {b} 0 R]] >>")',
+    'd.update_object(doc,f"<< /Type /StructElem /S /Document /P {st} 0 R /Pg {q} 0 R /K [{a} 0 R {pp} 0 R {b} 0 R] >>")',
+    'for e,index in ((a,0),(b,2)): d.update_object(e,f"<< /Type /StructElem /S /Standard /P {doc} 0 R /Pg {q} 0 R /K [{index}] >>")',
+    'd.update_object(pp,f"<< /Type /StructElem /S /Standard /P {doc} 0 R /Pg {q} 0 R /K [{f} 0 R] >>")',
+    'd.update_object(f,f"<< /Type /StructElem /S /Figure /P {pp} 0 R /Pg {q} 0 R /A << /O /Layout /BBox [99.05 475.55 459.05 691.55] >> /K [1] >>")',
+    'clip={"outward":"98.94 475.6 360.01 215.85","crop":"99.1 475.6 359.85 213","opaque":"99.1 475.6 359.85 215.85"}.get(kind,"99.1 475.6 359.85 215.85")',
+    'mask="q 1 1 1 rg 200 500 25 30 re f Q\\n" if kind=="opaque" else ""',
+    'ops=f"""0.1 w',
+    '/Artifact BMC',
+    'q 0 0.028 611.972 791.972 re W* n',
+    'EMC',
+    '/Standard <</MCID 0>> BDC',
+    'q 0 0 0 rg BT 70 740 Td /F1 14 Tf (Before the image 004217.) Tj ET Q',
+    'EMC',
+    '/Figure <</MCID 1>> BDC',
+    'Q q {clip} re W* n',
+    'q 360 0 0 216 99.05 475.55 cm /Im1 Do Q',
+    '{mask}EMC',
+    '/Standard <</MCID 2>> BDC',
+    'Q q 0 0.028 611.972 791.972 re W* n',
+    'q 0 0 0 rg BT 70 430 Td /F1 14 Tf (After the image -00.125.) Tj ET Q',
+    'EMC',
+    'Q"""',
+    'd.update_stream(contents,ops.encode())',
+    'sys.stdout.buffer.write(d.tobytes(no_new_id=True))',
+  ].join('\n'),kind]);
+}
+
+test('tagged Writer subpixel clip needs a fully proved white image perimeter',async ({page,baseURL},info)=>{
+  test.skip(!enabled,'Only the opt-in PDF demo build');
+  const input=page.getByLabel('Исходный документ');
+  const status=page.getByRole('status');
+  const button=page.getByRole('button',{name:'Оформить документ'});
+  const link=page.getByRole('link',{name:'Скачать DOCX'});
+  const downloads=[];
+  const unexpected=[];
+  page.on('download',d=>downloads.push(d.suggestedFilename()));
+  page.on('request',r=>{
+    if(/^https?:/.test(r.url())&&(r.method()!=='GET'||new URL(r.url()).origin!==new URL(baseURL).origin))unexpected.push(r.url());
+  });
+  await page.goto('/gost/#pdf-demo');
+  for(const kind of ['ink','outward','crop','opaque']){
+    await input.setInputFiles({name:kind+'.pdf',mimeType:'application/pdf',buffer:writerInset(kind)});
+    await expect(status,kind).toContainText(/Страница 2: сложная структура PDF/,{timeout:30_000});
+    await expect(button).toBeDisabled();
+    await expect(link).toHaveCount(0);
+    expect(downloads).toEqual([]);
+  }
+  await input.setInputFiles({name:'white-padding.pdf',mimeType:'application/pdf',buffer:writerInset('white')});
+  await expect(status).toContainText(/PDF: 2 стр.;.*рисунков: 1/,{timeout:30_000});
+  await expect(button).toBeEnabled({timeout:60_000});
+  await button.click();
+  await expect(link).toBeVisible({timeout:60_000});
+  const ready=page.waitForEvent('download');await link.click();
+  const saved=info.outputPath('white-padding.docx');await (await ready).saveAs(saved);
+  execFileSync('python3',['-B','-c',[
+    'import fitz,sys,zipfile',
+    'from docx import Document',
+    'with zipfile.ZipFile(sys.argv[1]) as z: assert z.testzip() is None',
+    'd=Document(sys.argv[1]); after=False; seq=[]',
+    'for p in d.paragraphs:',
+    '    if p.text=="Москва, [год]": after=True;continue',
+    '    if not after: continue',
+    '    if p.text: seq.append(p.text)',
+    '    if p._p.xpath(".//w:drawing"): seq.append("IMAGE")',
+    'assert seq==["Safe first page.","Before the image 004217.","IMAGE","After the image -00.125."], seq',
+    'assert len(d.inline_shapes)==1',
+    'pic=d.inline_shapes[0]; rel=pic._inline.graphic.graphicData.pic.blipFill.blip.embed',
+    'pixels=fitz.Pixmap(d.part.related_parts[rel].blob)',
+    'assert (pixels.width,pixels.height)==(160,96) and pixels.n in (3,4)',
+    'rgb=pixels.samples',
+    'if pixels.n==4:',
+    '    assert rgb[3::4]==b"\\xff"*(160*96)',
+    '    rgb=bytes(c for i,c in enumerate(rgb) if i%4!=3)',
+    'expected=bytes(k for y in range(96) for x in range(160) for k in ((24+y,63+x,183) if 10<=y<83 and 18<=x<115 and (x+y)%11>1 else (255,255,255)))',
+    'assert rgb==expected',
+  ].join('\n'),saved]);
+  expect(downloads).toHaveLength(1);
+  expect(unexpected).toEqual([]);
+});

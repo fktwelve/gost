@@ -243,7 +243,6 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
     downloadUrl.current = url;
     const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full16-next.docx';
     setResult({ url, name, info: message.info, metrics: message.measurements });
-    worker.current.stop();
   }
 
   function run(action: 'analyze' | 'format', input: File, format?: FormatOptions) {

@@ -94,8 +94,14 @@ function writerClip(ops: PDFOperatorList): WriterSection | undefined {
   const corners=[x,y,x+w,y+h];
   // No more than 0.08 point AND a quarter of a pixel. Every edge must
   // also be pure white in the decoded object and the physical composite.
-  if (bounds.some((v,j)=>Math.abs(v-corners[j])>Math.min(.08,.25*(j%2 ? h/py : w/px)))) return;
-  return section;
+  if (bounds.every((v,j)=>Math.abs(v-corners[j])<=Math.min(.08,.25*(j%2 ? h/py : w/px)))) return section;
+  // A second, stricter proof for one isolated opaque image, not a larger
+  // tolerance. No expansion or grid/figure combination is permitted. Every
+  // discrepant strip must be inward, strictly subpixel, and corroborated
+  // by a measured white pixel ring and the full page composite, below.
+  const inset=bounds.map((v,j)=>(v-corners[j])*(j<2 ? 1 : -1));
+  if (section.grid || inset.some((v,j)=>v < -.0001 || v >= .25*(j%2 ? h/py : w/px))) return;
+  return {...section, whiteInsetClip: bounds};
 }
 
 function pageRectangleClip(style: number, packed: unknown, view: readonly number[], text: TextItem[]): boolean {
