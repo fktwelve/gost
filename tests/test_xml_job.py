@@ -93,3 +93,43 @@ class XmlJobTests(TestCase):
                     request_update(package)
                     self.assertFalse(field.hasAttributeNS(W, "dirty"))
                     self.assertEqual(target in package.changed, target.startswith("word/footer"))
+
+    def test_namespace_queries_clone_import_and_rename_match_minidom(self):
+        data = (f'<d xmlns="{W}" xmlns:q="{W}"><p><q:t>text</q:t></p>'
+                '<q:p xmlns:q="urn:other"><q:mailMerge/></q:p>'
+                '<r xmlns=""><mailMerge/><q:r/></r></d>').encode()
+        doc = opc.safe_xml(data)
+        untouched = opc.safe_xml(data)
+
+        def state(root):
+            return (root.toxml(), [(e.nodeName, e.tagName, e.localName, e.namespaceURI, e.prefix)
+                                   for e in root.getElementsByTagName("*")])
+
+        opc.reject_active_fields(doc)
+        self.assertEqual(state(doc), state(untouched))
+        p = doc.getElementsByTagNameNS(W, "p")[0]
+        other = untouched.getElementsByTagNameNS(W, "p")[0]
+        for deep in (True, False):
+            self.assertEqual(state(p.cloneNode(deep)), state(other.cloneNode(deep)))
+            imported = untouched.importNode(p, deep)
+            self.assertEqual(state(imported), state(other.cloneNode(deep)))
+            self.assertIs(imported.ownerDocument, untouched)
+        for ns, name in [(None, "plain"), ("urn:other", "q:p"), (W, "q:mailMerge")]:
+            doc.renameNode(p, ns, name)
+            untouched.renameNode(other, ns, name)
+            self.assertEqual(state(doc), state(untouched))
+        with self.assertRaises(PackageError):
+            opc.reject_active_fields(doc)
+
+    def test_word_name_optimization_does_not_skip_checks_or_bad_xml(self):
+        prefix = "".join(f"<n{i}/>" for i in range(513)) + "<" + "t" * 129 + "/>"
+        for fragment in ('<q:fldSimple q:instr="INCLUDETEXT x"/>',
+                         '<q:fldChar q:fldCharType="begin"/><instrText>DDE</instrText>'
+                         '<q:instrText>AUTO x</q:instrText><fldChar q:fldCharType="end"/>'):
+            for pad in ("", prefix):
+                data = f'<d xmlns="{W}" xmlns:q="{W}">{pad}{fragment}</d>'.encode()
+                with self.assertRaises(PackageError):
+                    opc.reject_active_fields(opc.safe_xml(data))
+        for bad in (b"<d><w:p/></d>", b"<d><p></d>", b'<d xmlns:q=""><q:p/></d>'):
+            with self.assertRaises(PackageError):
+                opc.safe_xml(bad)

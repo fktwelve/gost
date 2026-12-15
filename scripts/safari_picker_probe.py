@@ -19,9 +19,9 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import zipfile
 
-PAGES = "90987090108f1253bdb6d8b396ecd5f8b3e1338cf7ad607d0cfa0b45766f40c1"
-CORE = "706f48a6160e452926459f1883be575235deabd31d6f57ca8f15e7c7885fa55e"
-BRANCH = "refs/heads/review/safari-xcuitest-9098709"
+PAGES = "ba8440df5efb4c8e5a3ab463ad4bbd912564c7f5b8115a7b67671daa958831d7"
+CORE = "b6582ecb9e748d61dc03a8d900b5c4d7ef02e8cdb631387f113ff3149a5396e9"
+BRANCH = "refs/heads/review/docx-ba8440d"
 ROOT = Path(__file__).resolve().parents[1]
 UI_TEST = r'''
 import Foundation

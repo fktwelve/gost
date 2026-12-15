@@ -95,3 +95,31 @@ class BlankTitleTemplate(TestCase):
                     self.assertEqual(value(first(prop,W,'szCs')),size)
                     self.assertEqual(value(first(prop,W,'rFonts'),'ascii'),'Times New Roman')
         self.assertEqual(seen,large)
+
+    def test_blank_cover_does_not_invent_contents_on_a_second_pass(self):
+        from engine_py.fkgost.acceptance import repeat_signature
+        from engine_py.fkgost.web_export import format_site_docx
+
+        def run(data, **options):
+            return format_site_docx(data, PROFILE, options)['bytes']
+
+        one = make(p('Испытания', '<w:outlineLvl w:val="0"/>')+p('Текст.'))
+        first = run(one)
+        second = run(first)
+        self.assertIsNotNone(blank_title_prefix(body(Package(first))))
+        self.assertEqual(repeat_signature(first)['toc_fields'], 0)
+        self.assertEqual(repeat_signature(first),repeat_signature(second))
+
+        # Any edited title is no longer the exact empty system template.
+        pkg = Package(first)
+        edited = replace(first, {pkg.main: pkg.parts[pkg.main].replace(
+            'Москва, [год]'.encode(), 'Москва, 2026'.encode())})
+        self.assertIsNone(blank_title_prefix(body(Package(edited))))
+        self.assertEqual(repeat_signature(run(edited))['toc_fields'], 1)
+        self.assertEqual(repeat_signature(run(edited,toc=False))['toc_fields'], 0)
+        self.assertEqual(repeat_signature(run(first,force_toc=True))['toc_fields'], 1)
+        two = make(p('Испытания','<w:outlineLvl w:val="0"/>')+p('Текст.')+
+                   p('Результаты','<w:outlineLvl w:val="0"/>')+p('Выводы исследования.'))
+        with_toc = run(two)
+        self.assertEqual(repeat_signature(with_toc)['toc_fields'], 1)
+        self.assertEqual(repeat_signature(run(with_toc))['toc_fields'], 1)

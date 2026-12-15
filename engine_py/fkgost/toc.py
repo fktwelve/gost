@@ -377,9 +377,35 @@ def add_toc(package, ids, depth, header_changes=None, native_cache=()):
     return old is not None and bool(entries)
 
 
+# CT_Settings is an ordered sequence, unlike most property collections.
+# Only move the direct w:updateFields; preserve unrelated author settings.
+_AFTER_UPDATE_FIELDS = {
+    W: frozenset((
+        "hdrShapeDefaults footnotePr endnotePr compat docVars rsids uiCompat97To2003 "
+        "attachedSchema themeFontLang clrSchemeMapping doNotIncludeSubdocsInStats "
+        "doNotAutoCompressPictures forceUpgrade captions readModeInkLockDown smartTagType "
+        "shapeDefaults doNotEmbedSmartTags decimalSymbol listSeparator"
+    ).split()),
+    M: {"mathPr"},
+    "http://schemas.openxmlformats.org/schemaLibrary/2006/main": {"schemaLibrary"},
+    "http://schemas.microsoft.com/office/word/2010/wordml": {
+        "docId", "discardImageEditingData", "defaultImageDpi", "conflictMode"},
+    "http://schemas.microsoft.com/office/word/2012/wordml": {"chartTrackingRefBased", "docId"},
+}
+
+
+def _disable_field_updates(root):
+    marker = ensure(root, "updateFields", {"val": 0})
+    for duplicate in children(root, W, "updateFields")[1:]:
+        root.removeChild(duplicate).unlink()
+    following = next((node for node in children(root)
+                      if node.localName in _AFTER_UPDATE_FIELDS.get(node.namespaceURI, ())), None)
+    root.insertBefore(marker, following)
+
+
 def request_update(package):
     settings_path, settings = related_xml(package, "settings", "settings", "settings")
-    ensure(settings.documentElement, "updateFields", {"val": 0})
+    _disable_field_updates(settings.documentElement)
     for document in (package.document, *(dom for path, dom in package.xml.items()
                                         if package.content_type(path).endswith(".footer+xml")
                                         or path.startswith("word/footer"))):

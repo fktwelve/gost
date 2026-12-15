@@ -3,6 +3,7 @@ import re
 from .opc import W,M,WP,C,children,first
 from .word import ensure,remove,value,save,element
 from .fields import text_run,has_field
+from .styles import formatting
 from .analyze import text,visible_text,find_cover,protected_front,paragraph_style,bibliography_heading
 
 CAP=re.compile(r'^\s*(таблица|табл\.?|рисунок|рис\.?)\s*№?\s*((?:[А-ЯЁA-Z]\.|[IVXLCDM]+[-–.])?\d+)\s*(?:[.\-–—:/]\s*)?(.*)$',re.I)
@@ -193,18 +194,22 @@ def _inline_crop_shift(pkg,p):
     if len(shifts)==1:return shifts.pop()
 
 
+def direct_run_format(rp, profile, bold=False):
+    remove(rp,'rStyle','highlight','shd','bdr','caps','smallCaps','strike','dstrike','outline','shadow','emboss','imprint','effect','w','spacing','position','fitText','kern')
+    formatting(rp,profile['font'],profile['font_half_points'])
+    for k,v in [('b',int(bold)),('bCs',int(bold)),('i',0),('iCs',0),('u','none'),('caps',0),('smallCaps',0),('strike',0),('dstrike',0)]:ensure(rp,k,{'val':v})
+    ensure(rp,'highlight',{'val':'none'})
+
+
 def visual_contract(pkg,profile):
     """Explicit formatting overrides inherited/direct decoration; keep mathematical indices."""
-    from .styles import formatting,add_tab
+    from .styles import add_tab
     from .analyze import named_roles
     doc=pkg.document;body=first(doc.documentElement,W,'body');front=protected_front(body);cover=find_cover(body)
     if cover:front.update(children(body)[:cover[0]+1])
     roles=named_roles(pkg)
     def run_format(rp,bold=False):
-        remove(rp,'rStyle','highlight','shd','bdr','caps','smallCaps','strike','dstrike','outline','shadow','emboss','imprint','effect','w','spacing','position','fitText','kern')
-        formatting(rp,profile['font'],profile['font_half_points'])
-        for k,v in [('b',int(bold)),('bCs',int(bold)),('i',0),('iCs',0),('u','none'),('caps',0),('smallCaps',0),('strike',0),('dstrike',0)]:ensure(rp,k,{'val':v})
-        ensure(rp,'highlight',{'val':'none'})
+        direct_run_format(rp,profile,bold)
     # Delete purely decorative filler only where a new-page heading already supplies the break.
     for n in list(children(body,W,'p')):
         if n in front or not empty(n):continue

@@ -19,7 +19,7 @@ def analyze(source, profile=None):
     result = analyze_package(package)
     body = first(package.document.documentElement, W, "body")
     result["source_digest"] = hashlib.sha256(source).hexdigest()
-    result["links"] = public_links(map_references(package))
+    result["links"] = public_links(map_references(package, profile))
     result["bibliography"] = bibliography_review(package)
     cover = find_cover(body)
     from .analyze import protected_front, suspected_cover
@@ -83,7 +83,7 @@ def format_docx(source, profile, options=None, recognition=None, package=None, *
     if (recognition is not None and recognition.get("source_digest") != hashlib.sha256(source).hexdigest()) or len(analysis["blocks"]) != len(nodes):
         raise PackageError("Карта структуры не соответствует документу.")
     analysis = dict(analysis, blocks=[dict(b) for b in analysis["blocks"]])
-    references = map_references(package)
+    references = map_references(package, profile)
     bibliography = locate_entries(package)
     for index in bibliography:
         analysis["blocks"][index]["kind"] = "bibliography"

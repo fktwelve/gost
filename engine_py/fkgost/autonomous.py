@@ -400,7 +400,10 @@ def format_docx(source,profile,options=None):
     if not had_toc and not options.get('force_toc',False):
         from .analyze import analyze_package
         headings=[b for b in analyze_package(Package(normalized))['blocks'] if b['kind'] in {'heading','unnumbered_heading','appendix'} and b['level']==1]
-        formal_report=bool(headings) and (find_cover(body) is not None or len(headings)>=2)
+        # Our unedited blank cover alone must not trigger a TOC on a repeat.
+        from .title import blank_title_prefix
+        authored_cover = find_cover(body) is not None and blank_title_prefix(body) is None
+        formal_report=bool(headings) and (authored_cover or len(headings)>=2)
         if not formal_report:
             options['toc']=False
             profile=dict(profile,chapter_new_page=False)

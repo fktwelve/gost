@@ -132,7 +132,7 @@ def arrange_equations(body):
             grid.appendChild(element(grid, "gridCol", {"w": column}))
         row = element(table, "tr")
         table.appendChild(row)
-        ensure(ensure(row, "trPr"), "cantSplit", {"val": 1})
+        ensure(ensure(row, "trPr"), "cantSplit", {"val": "on"})
         cells = []
         for column in widths:
             cell = element(row, "tc")

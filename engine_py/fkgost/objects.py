@@ -231,7 +231,7 @@ def format_table(table, width, ids, profile=None):
             and all(text(cell).strip() and not NUMBER.fullmatch(text(cell).strip()) for cell in top_cells)):
         ensure(ensure(first_row, "trPr"), "tblHeader", {"val": 1})
     for row in children(table, W, "tr"):
-        ensure(ensure(row, "trPr"), "cantSplit", {"val": 1})
+        ensure(ensure(row, "trPr"), "cantSplit", {"val": "on"})
         # Content normally sets the row height. For vertical text Writer can
         # collapse the whole row. Retain only a bounded explicit minimum.
         props = first(row, W, "trPr")

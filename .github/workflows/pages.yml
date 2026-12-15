@@ -1,11 +1,12 @@
 name: Validate and deploy fkgost
 run-name: >-
-  ${{ github.event_name == 'push' && github.ref == 'refs/heads/review/safari-xcuitest-9098709' && 'FKGOST Safari native picker only (no deploy)' ||
+  ${{ github.event_name == 'push' && github.ref == 'refs/heads/review/docx-ba8440d' && 'FKGOST DOCX ba8440d + mobile and Safari QA (no deploy)' ||
+      github.event_name == 'push' && github.ref == 'refs/heads/review/safari-xcuitest-9098709' && 'FKGOST Safari native picker only (no deploy)' ||
       github.event_name == 'push' && github.ref == 'refs/heads/review/docx-9098709' && 'FKGOST DOCX 9098709 + Android QA (no deploy)' ||
       github.event_name == 'pull_request' && 'FKGOST review QA (no deploy)' || 'FKGOST validation / Pages' }}
 on:
   push:
-    branches: [main, 'review/docx-9098709', 'review/safari-xcuitest-9098709']
+    branches: [main, 'review/docx-9098709', 'review/safari-xcuitest-9098709', 'review/docx-ba8440d']
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -293,7 +294,7 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector') ||
       (github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
-      github.ref == 'refs/heads/review/docx-9098709' && !github.event.deleted)
+      (github.ref == 'refs/heads/review/docx-9098709' || github.ref == 'refs/heads/review/docx-ba8440d') && !github.event.deleted)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -318,6 +319,10 @@ jobs:
           npm run typecheck
           npm run build
           case "$GITHUB_EVENT_NAME:$GITHUB_REPOSITORY:$GITHUB_REF" in
+            push:fktwelve/gost:refs/heads/review/docx-ba8440d)
+              pages="ba8440df5efb4c8e5a3ab463ad4bbd912564c7f5b8115a7b67671daa958831d7"
+              core="b6582ecb9e748d61dc03a8d900b5c4d7ef02e8cdb631387f113ff3149a5396e9"
+              ;;
             push:fktwelve/gost:refs/heads/review/docx-9098709)
               pages="90987090108f1253bdb6d8b396ecd5f8b3e1338cf7ad607d0cfa0b45766f40c1"
               core="706f48a6160e452926459f1883be575235deabd31d6f57ca8f15e7c7885fa55e"
@@ -410,7 +415,7 @@ jobs:
   safari-xcuitest:
     if: >-
       github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
-      github.ref == 'refs/heads/review/safari-xcuitest-9098709' && !github.event.deleted
+      (github.ref == 'refs/heads/review/safari-xcuitest-9098709' || github.ref == 'refs/heads/review/docx-ba8440d') && !github.event.deleted
     name: Safari macOS native picker and download (not release approval)
     runs-on: macos-15-intel
     timeout-minutes: 16

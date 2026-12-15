@@ -95,6 +95,107 @@ def tables(pkg,verified_markers=None):
             groups.append([rows(t),[],None])
     return [g[0] for g in groups]
 
+def _literal_plain_rows(table):
+    """Only rectangular, text-only rows. No inferred or discarded header."""
+    def only(node, names):
+        return all(c.namespaceURI == W and c.localName in names for c in children(node))
+    grid = first(table,W,'tblGrid')
+    if not only(table, {'tblPr','tblGrid','tr'}) or grid is None or not only(grid, {'gridCol'}):
+        return None
+    cols = len(children(grid,W,'gridCol'))
+    if not cols or any(table.getElementsByTagNameNS(W, name) for name in (
+            'tblHeader','gridBefore','gridAfter','vMerge','hMerge','gridSpan','sectPr',
+            'vanish','webHidden','ins','del','moveFrom','moveTo')):
+        return None
+    out=[]
+    for tr in children(table,W,'tr'):
+        cells=children(tr,W,'tc')
+        if not only(tr, {'trPr','tc'}) or len(cells)!=cols:
+            return None
+        row=[]
+        for cell in cells:
+            ps=children(cell,W,'p')
+            if not ps or not only(cell, {'tcPr','p'}):
+                return None
+            if any(not only(p, {'pPr','r'}) or
+                   any(not only(run, {'rPr','t'}) for run in children(p,W,'r')) for p in ps):
+                return None
+            row.append(tuple(visible_text(p) for p in ps))
+        out.append(tuple(row))
+    return out
+
+
+def _headerless_proof(a, b, old, new):
+    """Prove subdivisions from the actual original, not labels or a formatter plan.
+
+    Every output table is consumed once, in order, at the exact original row
+    boundaries. Do not mix this proof with nested tables or header removal.
+    """
+    left, right = children(body(a)), children(body(b))
+    src=[i for i,n in enumerate(left) if (n.namespaceURI,n.localName)==(W,'tbl')]
+    dst=[i for i,n in enumerate(right) if (n.namespaceURI,n.localName)==(W,'tbl')]
+    if len(new)<=len(old) or len(src)!=len(old) or len(dst)!=len(new):
+        return None
+    if any(len(pkg.document.getElementsByTagNameNS(W,'tbl'))!=count
+           for pkg,count in ((a,len(src)),(b,len(dst)))):
+        return None
+    source_ids=Counter()
+    for i in src:
+        if i and left[i-1].localName=='p':
+            match=TABLE_CAP_ID.match(visible_text(left[i-1]))
+            if match:source_ids[match[1].casefold()]+=1
+    proven=set(); grouped=[]; j=0
+    for i, original in zip(src,old):
+        if j>=len(new):return None
+        if new[j]==original:
+            grouped.append(new[j]);j+=1;continue
+        pos=dst[j]
+        if not i or not pos or not 0<len(new[j])<len(original):return None
+        cap, target = left[i-1],right[pos-1]
+        if any((n.namespaceURI,n.localName)!=(W,'p') for n in (cap,target)):return None
+        label=visible_text(cap).strip()
+        match=TABLE_CAP_ID.match(label)
+        if (not match or source_ids[match[1].casefold()]!=1 or not CAP.sub('',label,count=1).strip()
+                or visible_text(target).strip()!=label or not paragraph_style(target).endswith('FKTableCaption')
+                or any(not re.fullmatch(r'SEQ\s+FKTable(?:App\d+)?(?:\s+\\\*\s+ARABIC)?',code.strip(),re.I)
+                       for code in field_instructions(target))):
+            return None
+        source_rows=_literal_plain_rows(left[i])
+        if not source_rows or len(source_rows)!=len(original):return None
+        actual=[]; grid=first(right[pos],W,'tblGrid'); props=first(right[pos],W,'tblPr')
+        if grid is None or props is None:return None
+        while len(actual)<len(original):
+            if j>=len(new) or len(new[j])<2:return None
+            k=dst[j]
+            if actual:
+                # One empty inter-table gap, then one unambiguous layout marker.
+                if k-dst[j-1]!=3:return None
+                gap, marker=right[k-2:k]
+                if any((n.namespaceURI,n.localName)!=(W,'p') for n in (gap,marker)):return None
+                if any(n.getElementsByTagNameNS(W,tag) for n in (gap,marker)
+                       for tag in ('sectPr','vanish','webHidden','ins','del','moveFrom','moveTo')):return None
+                if any((n.namespaceURI,n.localName)!=(W,'pPr') for n in children(gap)):return None
+                pp=first(marker,W,'pPr')
+                runs=children(marker,W,'r')
+                if (not paragraph_style(marker).endswith('FKTableCaption')
+                        or any(value(first(pp,W,tag)) not in ('1','on','true') for tag in ('pageBreakBefore','keepNext'))
+                        or len(children(marker))!=2 or len(runs)!=1
+                        or any(n.namespaceURI!=W or n.localName not in ('rPr','t') for n in children(runs[0]))
+                        or len(children(runs[0],W,'t'))!=1
+                        or visible_text(marker)!='Продолжение таблицы '+match[1]):
+                    return None
+                if any(first(right[k],W,tag) is None or fingerprint(first(right[k],W,tag))!=fingerprint(node)
+                       for tag,node in [('tblGrid',grid),('tblPr',props)]):return None
+                proven.add(k-1)
+            part=_literal_plain_rows(right[k])
+            start=len(actual);end=start+len(new[j])
+            if not part or part!=source_rows[start:end] or new[j]!=original[start:end]:
+                return None
+            actual.extend(new[j]);j+=1
+        grouped.append(actual)
+    return (grouped,proven) if proven and j==len(new) and grouped==old else None
+
+
 def paragraphs(pkg,verified_markers=None):
     result=[]
     blocks=children(body(pkg))
@@ -689,6 +790,12 @@ def compare(source, output):
     if unfilled:issue('table_title_unconfirmed',numbers=unfilled,count=len(unfilled))
     old_markers,new_markers=set(),set()
     old,new=tables(a,old_markers),tables(b,new_markers)
+    proven=set()
+    if len(new)>len(old) and not old_markers and not new_markers:
+        lossless=_headerless_proof(a,b,old,new)
+        if lossless is not None:
+            new,proven=lossless
+            new_markers.update(proven)
     if old!=new:
         issue('table_cells_or_order_changed','error',source_tables=len(old),output_tables=len(new),source_rows=sum(map(len,old)),output_rows=sum(map(len,new)))
     if [fingerprint(n) for n in a.document.getElementsByTagNameNS(M,'oMath')]!=[fingerprint(n) for n in b.document.getElementsByTagNameNS(M,'oMath')]: issue('omml_changed','error')
@@ -757,6 +864,7 @@ def compare(source, output):
     # Separate physical layout requirement from XML-level content acceptance.
     audit={'status':'FAIL' if any(x['severity']=='error' for x in issues) else ('REVIEW' if issues else 'PASS'), 'issues':issues, 'rendered_layout':'UNVERIFIED'}
     if proved_relocations:audit['verified_caption_relocations']=proved_relocations
+    if proven:audit['verified_headerless_continuations']=len(proven)
     return audit
 
 

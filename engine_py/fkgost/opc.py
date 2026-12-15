@@ -195,7 +195,15 @@ def reject_active_fields(dom):
             raise PackageError("DOCX содержит поле Word с подключением к внешнему источнику.")
 
     stack = []
+    # In CPython/Pyodide minidom parses Element without populating its
+    # localName slot. Each lookup then raises AttributeError internally and
+    # re-splits its QName. Store exactly that public value once, sharing only
+    # short names within this document and never reusing nodes across jobs.
+    cache_names = "_localName" in getattr(minidom.Element, "__slots__", ())
+    local_names = {}
     for node in dom.getElementsByTagNameNS(W, "*"):
+        if cache_names and len(local_names) < 512 and len(node.tagName) <= 128:
+            node._localName = local_names.setdefault(node.tagName, node.localName)
         if node.localName in {"mailMerge", "altChunk"}:
             raise PackageError("Документы с подключаемым содержимым Word не поддерживаются.")
         if node.localName == "fldSimple":

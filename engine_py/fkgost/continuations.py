@@ -13,6 +13,44 @@ CAPTION_NUMBER = r"((?:[А-ЯЁA-Z]\.)?\d+)\b"
 CONTINUATION = re.compile(r"^\s*Продолжение таблицы\s+"+CAPTION_NUMBER,re.I)
 TABLE_CAPTION = re.compile(r"^\s*Таблица\s+"+CAPTION_NUMBER,re.I)
 
+def _continuation_marker(body,style,number,profile):
+    """Emit the final direct formatting now, not only after another export."""
+    from .strict import direct_run_format
+    p=element(body,'p');pp=ensure(p,'pPr')
+    ensure(pp,'pStyle',{'val':style})
+    for key in ('keepNext','pageBreakBefore'):ensure(pp,key,{'val':1})
+    for key in ('adjustRightInd','snapToGrid'):ensure(pp,key,{'val':0})
+    ensure(pp,'spacing',{'before':0,'after':0,'line':240,'lineRule':'auto',
+                         'beforeAutospacing':0,'afterAutospacing':0})
+    ensure(pp,'ind',{'left':0,'right':0,'firstLine':0})
+    ensure(pp,'jc',{'val':'left'})
+    direct_run_format(ensure(pp,'rPr'),profile)
+    r=text_run(p,'Продолжение таблицы '+number)
+    direct_run_format(ensure(r,'rPr'),profile,True)
+    p.appendChild(r)
+    return p
+
+
+def generated_continuation(blocks,index,profile):
+    """Only our exact single-run layout paragraph between matching fragments."""
+    if index<3 or index+1>=len(blocks) or not profile or not {'font','font_half_points'}<=profile.keys():return False
+    caption,before,gap,p,after=blocks[index-3:index+2]
+    if [(n.namespaceURI,n.localName) for n in (caption,before,gap,p,after)] != [
+            (W,'p'),(W,'tbl'),(W,'p'),(W,'p'),(W,'tbl')]:return False
+    if any((n.namespaceURI,n.localName)!=(W,'pPr') for n in children(gap)) or gap.getElementsByTagNameNS(W,'sectPr'):
+        return False
+    style=paragraph_style(p)
+    if not re.fullmatch(r'(?:FK_)*FKTableCaption',style) or paragraph_style(caption)!=style:return False
+    match=TABLE_CAPTION.match(text(caption)) or CONTINUATION.fullmatch(text(caption))
+    if not match or text(p)!='Продолжение таблицы '+match[1]:return False
+    if p.ownerDocument.documentElement.getAttribute('xmlns:w')!=W:return False
+    for tag in ('tblGrid','tblPr'):
+        a,b=first(before,W,tag),first(after,W,tag)
+        if a is None or b is None or fingerprint(a)!=fingerprint(b):return False
+    expected=_continuation_marker(p.parentNode,style,match[1],profile)
+    return fingerprint(p)==fingerprint(expected)
+
+
 def is_continued_fragment(table):
     """Detect an existing continuation group without touching table rows."""
     cap=table.previousSibling
@@ -106,11 +144,8 @@ def add_continuations(pkg,profile):
         for start,end in chunks:
             if start==0:frag=table
             else:
-                p=element(body,'p');pp=ensure(p,'pPr');ensure(pp,'pStyle',{'val':paragraph_style(cap) or 'FKTableCaption'})
-                for name,attrs in [('pageBreakBefore',{'val':1}),('keepNext',{'val':1}),('jc',{'val':'left'}),('ind',{'left':0,'right':0,'firstLine':0}),('spacing',{'before':0,'after':0,'line':240,'lineRule':'auto'})]:ensure(pp,name,attrs)
-                r=text_run(p,'Продолжение таблицы '+match[1]);rp=ensure(r,'rPr')
-                for tag,val in [('b',1),('i',0),('sz',28),('szCs',28)]:ensure(rp,tag,{'val':val})
-                p.appendChild(r);body.insertBefore(p,anchor);frag=table.cloneNode(False)
+                p=_continuation_marker(body,paragraph_style(cap) or 'FKTableCaption',match[1],profile)
+                body.insertBefore(p,anchor);frag=table.cloneNode(False)
                 for name in ('tblPr','tblGrid'):
                     prop=first(table,W,name)
                     if prop is not None:frag.appendChild(prop.cloneNode(True))
@@ -127,7 +162,7 @@ def add_continuations(pkg,profile):
         for f in fragments:
             rr=children(f,W,'tr')
             for i,row in enumerate(rr):
-                ensure(ensure(row,'trPr'),'cantSplit',{'val':1})
+                ensure(ensure(row,'trPr'),'cantSplit',{'val':'on'})
                 for cell in children(row,W,'tc'):
                     for p in children(cell,W,'p'):ensure(ensure(p,'pPr'),'keepNext',{'val':int(i < len(headers))})
         dirty=True;replacements[table]=fragments;changes.append({'table':match[1],'rows':len(rows),'fragments':len(fragments),'repeated_header_rows':len(headers)*(len(fragments)-1)})

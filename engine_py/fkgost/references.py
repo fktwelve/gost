@@ -120,7 +120,7 @@ def replace_range(node, start, end, new_runs):
     return True
 
 
-def map_references(package):
+def map_references(package, profile=None):
     from .toc import compact_blank
     body = first(package.document.documentElement, W, "body")
     blocks = children(body)
@@ -167,6 +167,12 @@ def map_references(package):
             elif has_field(node, "SEQ"):
                 blocked.add("equation")
             continue
+        # Never turn the exact layout label we just generated into a
+        # cross-reference on a later pass. Author paragraphs keep their path.
+        if content.startswith("Продолжение таблицы "):
+            from .continuations import generated_continuation
+            if generated_continuation(blocks, index, profile):
+                continue
         for match in REFERENCE.finditer(content):
             category = family(match.group(1))
             group = 3 if match.group(3) is not None else 4
