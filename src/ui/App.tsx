@@ -193,6 +193,14 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
     setPhase(null);
   }
 
+  // The download and any running export belong to one settings snapshot.
+  // Never leave an older file available after an edit; analysis stays valid.
+  useLayoutEffect(() => {
+    if (!analysis) return;
+    if (phase) cancel();
+    if (downloadUrl.current) clearResult();
+  }, [options, depth, overrides, bibliography]);
+
   function reset() {
     cancel();
     clearResult();

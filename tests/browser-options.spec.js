@@ -153,3 +153,64 @@ test('protected cover size warning is visible and the original form is not resiz
     'assert result[FORM[0]] == original[FORM[0]] and result[FORM[0]][0][0]=="20"',
   ].join('\n'),input,output]);
 });
+
+test('editing export settings revokes the stale download and applies the new settings', async ({page},info) => {
+  await page.goto('/gost/');
+  await page.getByLabel('Исходный документ').setInputFiles(fixture(info));
+  const format = page.getByRole('button', {name:'Оформить документ'});
+  const link = page.getByRole('link', {name:'Скачать DOCX'});
+  await expect(format).toBeEnabled({timeout:40_000});
+  await page.getByText('Что оформить',{exact:true}).click();
+  const toc = page.getByLabel('Автоматическое содержание');
+  await expect(toc).toBeChecked();
+  for (const enabled of [true,false]) {
+    if (!enabled) {
+      await toc.uncheck();
+      await expect(link).toHaveCount(0);
+      await expect(format).toBeEnabled();
+    }
+    await format.click();
+    await expect(link).toBeVisible({timeout:40_000});
+    const ready = page.waitForEvent('download');
+    await link.click();
+    const out = info.outputPath(enabled ? 'with-toc.docx' : 'without-toc.docx');
+    await (await ready).saveAs(out);
+    execFileSync('python3',['-c',[
+      'from pathlib import Path',
+      'from engine_py.fkgost.opc import Package',
+      'from engine_py.fkgost.fields import has_field',
+      'import sys',
+      'doc = Package(Path(sys.argv[1]).read_bytes()).document',
+      'assert bool(has_field(doc,"TOC")) == (sys.argv[2] == "true")',
+    ].join('\n'),out,String(enabled)]);
+  }
+});
+
+test('editing settings during export ignores a late worker result', async ({page},info) => {
+  await page.goto('/gost/');
+  // Hold the first real export reply, not the underlying analysis or output.
+  await page.evaluate(() => {
+    window.Worker = class extends window.Worker {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener('message', event => {
+          if (event.data.type !== 'export' || window.releaseExport) return;
+          event.stopImmediatePropagation();
+          window.releaseExport = () => this.dispatchEvent(new MessageEvent('message', {data:event.data}));
+        }, true);
+      }
+    };
+  });
+  await page.getByLabel('Исходный документ').setInputFiles(fixture(info));
+  const format = page.getByRole('button', {name:'Оформить документ'});
+  const link = page.getByRole('link', {name:'Скачать DOCX'});
+  await expect(format).toBeEnabled({timeout:40_000});
+  await page.getByText('Что оформить',{exact:true}).click();
+  await format.click();
+  await page.waitForFunction(() => !!window.releaseExport, null, {timeout:40_000});
+  await expect(format).toBeDisabled();
+  await page.getByLabel('Автоматическое содержание').uncheck();
+  await page.evaluate(() => window.releaseExport());
+  await expect(format).toBeEnabled();
+  await expect(link).toHaveCount(0);
+});
