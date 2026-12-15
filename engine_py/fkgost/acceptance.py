@@ -740,9 +740,39 @@ def _compound_caption_ids(pkg):
             for n in children(body(pkg), W, 'p') if (m := pattern.match(visible_text(n)))]
 
 
+def _lost_inherited_list_markers(a, b):
+    """Read both packages afresh; detect surviving text stripped of list markers."""
+    from .word import numbered_paragraph_styles
+    styles = numbered_paragraph_styles(a)
+    if not styles:
+        return 0
+    def direct(p):
+        return first(first(first(p, W, 'pPr'), W, 'numPr'), W, 'numId')
+    required = Counter(visible_text(p) for p in body(a).getElementsByTagNameNS(W, 'p')
+                       if paragraph_style(p) in styles and direct(p) is None)
+    if not required:
+        return 0
+    active, bare = Counter(), Counter()
+    dest_styles = numbered_paragraph_styles(b)
+    for p in body(b).getElementsByTagNameNS(W, 'p'):
+        label = visible_text(p)
+        if not label.strip() or label not in required:
+            continue
+        num = direct(p)
+        style = paragraph_style(p)
+        if (style in dest_styles if num is None else value(num).strip('0')):
+            active[label] += 1
+        elif style in styles or not style or re.fullmatch(r'(?:FK_|FK_R6_)*(?:Normal|FKCell(?:Text|Header|Number))', style):
+            bare[label] += 1
+    return sum(((required - active) & bare).values())
+
+
 def compare(source, output):
     a,b=source if isinstance(source,Package) else Package(source),output if isinstance(output,Package) else Package(output); issues=[]
     def issue(code, severity='review', **detail): issues.append(dict(code=code,severity=severity,**detail))
+    lost = _lost_inherited_list_markers(a, b)
+    if lost:
+        issue('inherited_list_numbering_lost', 'error', count=lost)
     literal = _compound_caption_ids(a)
     if literal != _compound_caption_ids(b):
         issue('caption_identifier_changed', 'error')

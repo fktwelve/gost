@@ -243,9 +243,13 @@ def numbering(package, role, count, ids=None):
     return value(number, "numId")
 
 
-def assign(node, style, *, keep_list=True, preserve_breaks=True):
+def assign(node, style, *, keep_list=True, preserve_breaks=True, list_styles=()):
     props = ensure(node, "pPr")
-    ensure(props, "pStyle", {"val": style})
+    # Keep the original style and its level binding, rather than inventing a
+    # direct numId/ilvl. A direct numId (including zero) takes precedence.
+    if not (keep_list and value(first(props, W, "pStyle")) in list_styles and
+            first(first(props, W, "numPr"), W, "numId") is None):
+        ensure(props, "pStyle", {"val": style})
     remove(props, "jc", "spacing", "ind", "contextualSpacing", "outlineLvl")
     if not preserve_breaks:
         remove(props, "pageBreakBefore")
@@ -285,6 +289,8 @@ def strip_simple_prefix(node, prefix):
 
 def apply_styles(package, profile, analysis=None, overrides=None, drawings=True):
     analysis = analysis or analyze_package(package)
+    from .word import numbered_paragraph_styles
+    list_styles = numbered_paragraph_styles(package)
     manager = StyleManager(package, profile)
     ids = manager.apply()
     defaults = [value(s, "styleId") for s in children(manager.root, W, "style")
@@ -336,7 +342,7 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
         elif role == "appendix":
             assign(node, ids["FKAppendix"], keep_list=False)
         elif role == "list":
-            props = assign(node, ids["Normal"], keep_list=True)
+            props = assign(node, ids["Normal"], keep_list=True, list_styles=list_styles)
             remove(props, "tabs", "ind")
             ensure(props, "ind", {"left": 0, "right": 0, "firstLine": profile["first_line_twips"]})
             ensure(props, "snapToGrid", {"val": 0})
@@ -344,7 +350,7 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             ensure(props, "spacing", {"before": 0, "after": 0, "line": profile.get("body_line", 360), "lineRule": "auto", "beforeAutospacing": 0, "afterAutospacing": 0})
             ensure(props, "jc", {"val": "both"})
         elif role in {"paragraph", "blank"}:
-            assign(node, ids["Normal" if role == "paragraph" else "FKBlank"])
+            assign(node, ids["Normal" if role == "paragraph" else "FKBlank"], list_styles=list_styles)
         elif (role == "candidate_heading" and ids["Normal"] == "Normal" and defaults == ["Normal"]
               and first(first(node, W, "pPr"), W, "pStyle") is None
               and directly_bold_heading(node, text(node).strip())):

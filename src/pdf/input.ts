@@ -2,7 +2,7 @@ import { getDocument, GlobalWorkerOptions, OPS } from 'pdfjs-dist/legacy/build/p
 import workerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import type { PDFDocumentProxy, PDFOperatorList, PDFPageProxy, TextItem } from 'pdfjs-dist/types/src/display/api';
 import JSZip from 'jszip';
-import { isolatedFigures, writerSection, type WriterSection, type FigureBlock } from './figures';
+import { isolatedFigures, standaloneWriterGrid, writerSection, type WriterSection, type FigureBlock } from './figures';
 import { detectGrids, assignGrid, gridHasUnexplainedInk, type TextBox } from './grid';
 import { proveVector, renderVector, type VectorProof } from './vector';
 
@@ -291,7 +291,7 @@ function paragraphsFrom(lines: Line[]): Paragraph[] {
   return paragraphs;
 }
 
-type TaggedBlock = { paragraph: Paragraph; y: number } | { rows: string[][] };
+type TaggedBlock = { paragraph: Paragraph; y: number; singleRun?: number } | { rows: string[][] };
 
 /** Preserve tags on simple pages only if every visible run is represented once. */
 async function taggedSimpleBlocks(page: PDFPageProxy, raw: TextItem[], width: number, tableAllowed: boolean,
@@ -366,7 +366,7 @@ async function taggedSimpleBlocks(page: PDFPageProxy, raw: TextItem[], width: nu
           || old.height !== item.height || old.fontName !== item.fontName
           || old.transform.length !== item.transform.length
           || !old.transform.every((v,i)=>v===item.transform[i])) return null;
-      map.get(context[0]!)!.push(item);
+      map.get(context[0]!)!.push(old);
     } else if (item.type === 'beginMarkedContentProps') {
       if (!item.id || !map.has(item.id) || seen.has(item.id)) return null;
       if (mixed && (stack.length || item.id!==orderedIds[seen.size] || !('tag' in item)
@@ -395,7 +395,9 @@ async function taggedSimpleBlocks(page: PDFPageProxy, raw: TextItem[], width: nu
       if (!line || line.y >= lastY) return null;
       const blocks = paragraphsFrom([line]);
       if (blocks.length !== 1 || blocks[0].heading) return null;
-      output.push({paragraph:blocks[0],y:line.y});
+      const group=map.get(element)!;
+      const singleRun=tableAllowed && group.length===1 ? raw.indexOf(group[0]) : undefined;
+      output.push({paragraph:blocks[0],y:line.y,singleRun});
       lastY = line.y;
     } else {
       const rows: string[][] = [];
@@ -687,6 +689,35 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
             if(grids.length!==1 || bars.xs.length!==grid.xs.length || bars.ys.length!==grid.ys.length
                 || bars.xs.some((v,i)=>Math.abs(v-grid.xs[i]/scale)>1)
                 || bars.ys.some((v,i)=>Math.abs(viewport.height-v-grid.ys[i]/scale)>1)) throw reject();
+          }
+          // Writer's full em square for the first paragraph after a table
+          // can overlap the last rule even though the glyphs are below it.
+          // Only refine that one tagged, single-run paragraph. Never loosen
+          // any cell assignment, or exempt a path from the ink checks.
+          if (tagged && !mixed && grids.length===1 && pageClips.size===1) {
+            const next=tagged[tagged.findIndex(t=>'rows' in t)+1], grid=grids[0];
+            const id=next && 'paragraph' in next ? next.singleRun : undefined;
+            const box=id===undefined ? undefined : boxes[id];
+            if (box && box.y0<grid.y1 && grid.y1-box.y0<=.75*scale && box.x0>grid.x0 && box.x1<grid.x1) {
+              const bars=standaloneWriterGrid(operators);
+              const run=raw[box.id], face=styles[run.fontName];
+              if (bars && bars.xs.length===grid.xs.length && bars.ys.length===grid.ys.length
+                  && bars.xs.every((v,i)=>Math.abs(v-grid.xs[i]/scale)<=.5)
+                  && bars.ys.every((v,i)=>Math.abs(viewport.height-v-grid.ys[i]/scale)<=.5)
+                  && face && !face.vertical && face.ascent>=.8 && face.ascent<=1 &&
+                  face.descent<=-.1 && face.descent>=-.4 && run.transform[1]===0 && run.transform[2]===0) {
+                const top=(box.baselinePt-face.ascent*run.height)*scale;
+                const y=Math.ceil(grid.y1+1.5);
+                // Two fully blank rows on the actual PDF canvas must separate
+                // the entire bottom rule from this paragraph's visible ink.
+                let blank=top>grid.y1+.5*scale && y+2<box.baselinePt*scale && y+2<canvas.height;
+                for(let row=y; blank && row<y+2; row++)for(let x=Math.floor(grid.x0); x<=grid.x1; x++){
+                  const j=4*(row*canvas.width+x), d=raster.data;
+                  if (d[j]!==255 || d[j+1]!==255 || d[j+2]!==255 || d[j+3]!==255) { blank=false;break; }
+                }
+                if (blank) box.y0=top;
+              }
+            }
           }
           const used=new Set<number>();const ordered:{y:number;x:number;block:TableBlock}[]=[];
           for(const g of grids){

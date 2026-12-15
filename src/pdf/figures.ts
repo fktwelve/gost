@@ -54,6 +54,25 @@ function writerGrid(f: number[], a: PDFOperatorList['argsArray'], clip: number):
   return {first,last,xs,ys};
 }
 
+/** Standalone Writer table. Prove the same line geometry used for a
+ * table + figure, without allowing other paint, images or transforms. */
+export function standaloneWriterGrid({fnArray:f,argsArray:a}: PDFOperatorList) {
+  if (f[0]!==OPS.setLineWidth || f[1]!==OPS.beginMarkedContent || a[1]?.[0]?.name!=='Artifact'
+      || f[2]!==OPS.save || f[3]!==OPS.eoClip || f[4]!==OPS.constructPath
+      || f[5]!==OPS.endMarkedContent || f.at(-1)!==OPS.restore) return;
+  const first=f.indexOf(OPS.beginMarkedContent,6), end=f.indexOf(OPS.endMarkedContent,first);
+  if (first<6 || end<first) return;
+  const grid=writerGrid(f,a,end+4);
+  if (!grid || grid.first!==first) return;
+  for (let i=6; i<f.length; i++) {
+    if (i>=grid.first && i<=grid.last) continue;
+    if (f[i]===OPS.beginMarkedContentProps && a[i]?.[0]==='Standard') continue;
+    if (f[i]===OPS.save || f[i]===OPS.restore || f[i]===OPS.endMarkedContent || ordinary.has(f[i])) continue;
+    return;
+  }
+  return grid;
+}
+
 export type WriterSection = { start:number; clip:number; resume:number; mcid:number; grid?:WriterGrid; whiteInsetClip?:readonly number[] };
 
 /** Recognize only the fully scoped Writer sequence; the second page clip

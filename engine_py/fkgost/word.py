@@ -92,6 +92,32 @@ def rel_part(package, kind):
                  if rel_kind == REL + kind and not external), None)
 
 
+def numbered_paragraph_styles(package):
+    """IDs with an effective nonzero numId; never infer one from a style name."""
+    path = rel_part(package, "styles")
+    if not path:
+        return frozenset()
+    parents, resolved = {}, {}
+    for style in children(package.dom(path).documentElement, W, "style"):
+        ident = value(style, "styleId")
+        if not ident or value(style, "type") != "paragraph":
+            continue
+        num = first(first(first(style, W, "pPr"), W, "numPr"), W, "numId")
+        if num is not None:
+            raw = value(num)
+            resolved[ident] = raw.isascii() and raw.isdecimal() and bool(raw.strip("0"))
+        else:
+            parents[ident] = value(first(style, W, "basedOn"))
+    for origin in parents:
+        chain, current = set(), origin
+        while current in parents and current not in resolved and current not in chain:
+            chain.add(current)
+            current = parents[current]
+        for ident in chain:
+            resolved[ident] = resolved.get(current, False)
+    return frozenset(k for k, active in resolved.items() if active)
+
+
 def save(package, path, dom):
     package.xml[path] = dom
     package.changed[path] = dom

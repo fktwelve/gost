@@ -357,3 +357,101 @@ test('tagged Writer subpixel clip needs a fully proved white image perimeter',as
   expect(downloads).toHaveLength(1);
   expect(unexpected).toEqual([]);
 });
+
+// Writer's first paragraph immediately below the grid may overlap the
+// bottom rule in em-square geometry only. Model both tags and real paint.
+function writerGridAfter(kind) {
+  return execFileSync('python3',['-B','-c',String.raw`import fitz, sys
+kind=sys.argv[1]
+pdf=fitz.open()
+page=pdf.new_page(width=612,height=792)
+page.insert_text((60,65),'Measured page one.')
+page=pdf.new_page(width=612,height=792); pg=page.xref
+def obj(s="<<>>"):
+    x=pdf.get_new_xref(); pdf.update_object(x,s); return x
+def refs(ids): return ' '.join(f'{v} 0 R' for v in ids)
+def struct(i,role,parent,k):
+    pdf.update_object(i, f'<< /Type /StructElem /S /{role} /P {parent} 0 R /Pg {pg} 0 R /K [{k}] >>')
+fontInfo=obj('<< /Type /FontDescriptor /FontName /Helvetica /Flags 32 /Ascent 890 /Descent -216 /CapHeight 720 /StemV 80 /FontBBox [-166 -225 1000 931] /ItalicAngle 0 >>')
+font=obj(f'<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FontDescriptor {fontInfo} 0 R >>')
+content,st,pt,doc,table=[obj()for _ in range(5)]
+fields=[obj()for _ in range(6)]
+pdf.xref_set_key(pg,"Resources",f"<< /Font << /F1 {font} 0 R >> >>")
+pdf.xref_set_key(pg,"Contents",f"{content} 0 R")
+if kind!='untagged':
+    pdf.xref_set_key(pg,"StructParents","0")
+    pdf.xref_set_key(pdf.pdf_catalog(),"MarkInfo","<< /Marked true >>")
+    pdf.xref_set_key(pdf.pdf_catalog(),"StructTreeRoot",f"{st} 0 R")
+pdf.update_object(st,f"<< /Type /StructTreeRoot /ParentTree {pt} 0 R /RoleMap << /Standard /P >> /K [{doc} 0 R] >>")
+pdf.update_object(pt,f"<< /Nums [0 [{refs(fields)}]] >>")
+struct(doc,'Document',st,refs([fields[0],table,fields[5]]))
+rows=[obj(),obj()]
+struct(table,'Table',doc,refs(rows))
+for index in (0,5):struct(fields[index],'Standard',doc,str(index))
+for r,row in enumerate(rows):
+    cells=[obj(),obj()]
+    struct(row,'TR',table,refs(cells))
+    for c,cell in enumerate(cells):
+        j=1+2*r+c
+        if kind=='misordered'and r==1:j=7-j
+        struct(cell,'TD',row,refs([fields[j]]));struct(fields[j],'Standard',cell,str(j))
+ops=['0.1 w /Artifact BMC q 0 0.028 611.972 791.972 re W* n EMC']
+def write(i,x,y,label):
+    ops.append(f'/Standard <</MCID {i}>> BDC q 0 0 0 rg BT {x} {y} Td /F1 14 Tf ({label}) Tj ET Q EMC')
+write(0,70,742,'Readings before grid.')
+write(1,70,695,'Station');write(2,240,695,'Pressure')
+write(3,70,661,'AT-024');write(4,240,661,'-001.250')
+ops.append('/Artifact BMC 0 0 0 RG')
+for y in (715,680,645):ops.append(f'q 0.5 w 0 J 1 j 65 {y} m 460 {y} l S Q')
+for x in (65,235,460):ops.append(f'q 0.5 w 0 J 1 j {x} 715 m {x} 645 l S Q')
+if kind=='extra':ops.append('q 0.5 w 0 J 1 j 65 644 m 75 644 l S Q')
+ops.append('EMC')
+write(5,70,635 if kind=='crossing' else 631.55,'Final reading -002.510.')
+ops.append('Q')
+pdf.update_stream(content,'\n'.join(ops).encode())
+sys.stdout.buffer.write(pdf.tobytes(no_new_id=True))
+`,kind]);
+}
+
+test('standalone Writer grid: only a visibly separated, tagged trailing paragraph is exempt from the em box',async ({page,baseURL},info)=>{
+  test.skip(!enabled,'Only the opt-in PDF demo build');
+  const input=page.getByLabel('Исходный документ');
+  const status=page.getByRole('status');
+  const button=page.getByRole('button',{name:'Оформить документ'});
+  const link=page.getByRole('link',{name:'Скачать DOCX'});
+  const downloads=[],unexpected=[];
+  page.on('download',d=>downloads.push(d.suggestedFilename()));
+  page.on('request',r=>{
+    if(/^https?:/.test(r.url())&&(r.method()!=='GET'||new URL(r.url()).origin!==new URL(baseURL).origin))unexpected.push(r.url());
+  });
+  await page.goto('/gost/#pdf-demo');
+  for(const kind of ['crossing','extra','misordered','untagged']){
+    await input.setInputFiles({name:kind+'.pdf',mimeType:'application/pdf',buffer:writerGridAfter(kind)});
+    await expect(status,kind).toContainText(/Страница 2: сложная структура PDF/,{timeout:30_000});
+    await expect(button).toBeDisabled();
+    await expect(link).toHaveCount(0);
+    expect(downloads).toEqual([]);
+  }
+  await input.setInputFiles({name:'tagged-grid.pdf',mimeType:'application/pdf',buffer:writerGridAfter('normal')});
+  await expect(status).toContainText(/PDF: 2 стр.;.*таблиц: 1/,{timeout:30_000});
+  await expect(button).toBeEnabled({timeout:60_000});
+  await button.click();
+  await expect(link).toBeVisible({timeout:60_000});
+  const ready=page.waitForEvent('download');await link.click();
+  const saved=info.outputPath('tagged-grid.docx');await (await ready).saveAs(saved);
+  execFileSync('python3',['-B','-c',String.raw`import sys,zipfile
+from docx import Document
+from docx.oxml.ns import qn
+with zipfile.ZipFile(sys.argv[1]) as z: assert z.testzip() is None
+d=Document(sys.argv[1]); seq=[]; after=False
+assert len(d.tables)==1
+assert [[c.text for c in r.cells] for r in d.tables[0].rows]==[['Station','Pressure'],['AT-024','-001.250']]
+for el in d.element.body:
+    text=''.join(t.text or '' for t in el.iter(qn('w:t')))
+    if text=='Москва, [год]': after=True; continue
+    if after and text: seq.append('GRID' if el.tag==qn('w:tbl') else text)
+assert seq==['Measured page one.','Readings before grid.','Таблица 1 – [Название таблицы]','GRID','Final reading -002.510.'],seq
+`,saved]);
+  expect(downloads).toHaveLength(1);
+  expect(unexpected).toEqual([]);
+});

@@ -154,7 +154,7 @@ def _in_cell_properties(node, cell):
     return False
 
 
-def format_table(table, width, ids, profile=None):
+def format_table(table, width, ids, profile=None, *, list_styles=()):
     profile = profile or {"font_half_points": 28}
     if not profile.get("preserve_table_grid", False):
         trim_invisible_right_grid(table)
@@ -271,7 +271,7 @@ def format_table(table, width, ids, profile=None):
                 style = "FKCellNumber"
             else:
                 style = "FKCellText"
-            props = assign(para, ids[style])
+            props = assign(para, ids[style], list_styles=list_styles)
             ensure(props, "jc", {"val": "center"})
             ensure(props, "keepNext", {"val": int(header and row is not children(table, W, "tr")[-1])})
             ensure(props, "keepLines", {"val": 1})
@@ -374,13 +374,17 @@ def apply_objects(package, profile, ids, enabled=None, *, managed_figures=()):
     heights = block_heights(body, profile)
     widths = block_widths(body, profile["object_width_twips"])
     front = protected_front(body)
+    list_styles = None
     for index, block in enumerate(blocks):
         if block in front: continue
         width = widths[block]
         if block.namespaceURI != W:
             continue
         if block.localName == "tbl" and "tables" in enabled:
-            if not format_table(block, width, ids, profile):
+            if list_styles is None:
+                from .word import numbered_paragraph_styles
+                list_styles = numbered_paragraph_styles(package)
+            if not format_table(block, width, ids, profile, list_styles=list_styles):
                 package.warnings.append("complex_table_preserved")
             prior = block.previousSibling
             while prior is not None and (prior.nodeType != prior.ELEMENT_NODE or (prior.localName == "p" and not text(prior).strip())):
