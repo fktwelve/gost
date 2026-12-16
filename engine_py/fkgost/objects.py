@@ -166,6 +166,26 @@ def trim_invisible_right_grid(table, *, proven=False):
     omitted = [cell_shift(first(r,W,"trPr"), "gridAfter") for r in rows]
     if not any(omitted) or (proven and (tail not in omitted or any(x not in (0,tail) for x in omitted))):
         return False
+    if proven:
+        # A borderless empty cell can still be intentional. Require the
+        # omitted geometry and physical padding cells to agree explicitly.
+        widths = [positive(value(col, "w")) for col in cols[end:]]
+        if any(w is None for w in widths):
+            return False
+        for row, gap in zip(rows, omitted):
+            if gap:
+                width = first(first(row, W, "trPr"), W, "wAfter")
+                if value(width, "type") != "dxa" or positive(value(width, "w")) != sum(widths):
+                    return False
+        for _, cell, start, _ in cells:
+            if start >= end:
+                props = first(cell, W, "tcPr")
+                hidden = first(props, W, "hideMark")
+                width = first(props, W, "tcW")
+                if (hidden is None or value(hidden) not in ("", "1", "true", "on")
+                        or value(width, "type") != "dxa"
+                        or positive(value(width, "w")) != widths[start - end]):
+                    return False
     for _, c, a, _ in cells:
         if a >= end:
             c.parentNode.removeChild(c)

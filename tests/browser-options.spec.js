@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 function fixture(info, withCover=false, withToc=true) {
@@ -97,6 +97,64 @@ test('one-click preserves original text and has no editorial controls', async ({
     'assert lines["Проверочный абзац для назначения роли."]=="Normal"',
     'assert any("Проверочный источник." in line and "2019" in line for line in lines)',
     'assert contents_inventory(p)[2], "expected generated contents for this authored report"',
+  ].join('\n'),output]);
+});
+
+// The public interface cannot send manual overrides. Keep the removed UI
+// control's genuine worker contract covered without adding controls to Pages.
+test('legacy heading and bibliography overrides are honored by the actual worker protocol', async ({page},info) => {
+  const input=fixture(info);
+  const workers=readdirSync(new URL('../dist/assets',import.meta.url)).filter(n=>/^worker-.*\.js$/.test(n));
+  expect(workers).toHaveLength(1);
+  await page.goto('/gost/');
+  const data=await page.evaluate(async ({source,url})=>{
+    const worker=new Worker(url,{type:'module'});
+    let jobId=0;
+    async function job(type,options={}) {
+      const current=++jobId;
+      return new Promise((resolve,reject)=>{
+        const error=()=>reject(new Error('Actual formatter worker failed'));
+        const receive=({data})=>{
+          if (data.jobId!==current || data.type==='progress') return;
+          worker.removeEventListener('message',receive);
+          worker.removeEventListener('error',error);
+          if (data.type==='error') reject(new Error(data.message));
+          else resolve(data);
+        };
+        worker.addEventListener('message',receive);
+        worker.addEventListener('error',error,{once:true});
+        const bytes=Uint8Array.from(source).buffer;
+        worker.postMessage({jobId:current,type,bytes,options},[bytes]);
+      });
+    }
+    try {
+      const {analysis}=await job('analyze');
+      const block=analysis.blocks.find(b=>b.preview==='Проверочный абзац для назначения роли.');
+      const entry=analysis.bibliography.find(e=>e.raw.includes('Проверочный источник.'));
+      if (!block || !entry) throw new Error('Expected editable heading and source found by the worker');
+      const result=await job('format',{
+        toc:false,toc_depth:2,source_digest:analysis.source_digest,
+        overrides:{[block.id]:{kind:'unnumbered_heading',level:1}},
+        bibliography_approvals:{[entry.id]:{kind:'book',title:'Проверенная учебная книга',
+          authors:'Иванов И. И.',place:'Москва',publisher:'Учебное издательство',year:'2026'}},
+      });
+      if (result.type!=='export') throw new Error('Expected a real DOCX payload');
+      return Array.from(new Uint8Array(result.bytes));
+    } finally { worker.terminate(); }
+  },{source:[...readFileSync(input)],url:'/gost/assets/'+workers[0]});
+  const output=info.outputPath('legacy-worker.docx');
+  writeFileSync(output,Buffer.from(data));
+  execFileSync('python3',['-c',[
+    'from pathlib import Path',
+    'import sys',
+    'from engine_py.fkgost.acceptance import Package, body, contents_inventory',
+    'from engine_py.fkgost.analyze import visible_text, paragraph_style',
+    'from engine_py.fkgost.opc import W,children',
+    'p=Package(Path(sys.argv[1]).read_bytes())',
+    'lines={visible_text(n):paragraph_style(n) for n in children(body(p), W, "p")}',
+    'assert lines["Проверочный абзац для назначения роли."].endswith("FKUnnumbered")',
+    'assert any("Проверенная учебная книга" in line for line in lines)',
+    'assert contents_inventory(p)[2]==[]',
   ].join('\n'),output]);
 });
 
