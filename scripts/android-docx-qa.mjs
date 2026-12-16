@@ -112,8 +112,7 @@ try{
  await observed.dispose();
  assert.equal(nativeFixture.trusted,true,'Expected a trusted native selection event');
  assert.equal(nativeFixture.name,name);assert.equal(hash(Buffer.from(nativeFixture.bytes)),expectedHash);
- const action=page.getByRole('button',{name:'Оформить документ'});
- await action.click({timeout:90_000});
+ assert.equal(await page.getByRole('button',{name:'Оформить документ'}).count(),0);
  const link=page.getByRole('link',{name:'Скачать DOCX'});
  await link.waitFor({timeout:90_000});
  const claimed=await link.getAttribute('download');
@@ -159,7 +158,8 @@ try{
  await input.setInputFiles({name:'forbidden.pdf',mimeType:'application/pdf',buffer:Buffer.from(await pdf.save())});
  await page.getByRole('status').filter({hasText:'только DOCX'}).waitFor();
  assert.equal(await page.getByRole('link',{name:'Скачать DOCX'}).count(),0);
- assert.equal(await page.getByRole('button',{name:'Оформить документ'}).isEnabled(),false);
+ assert.equal(await page.getByRole('button',{name:'Оформить документ'}).count(),0);
+ assert.equal(await page.locator('.status .progress').count(),0);
  await page.goto(app);
  const drop=await page.evaluateHandle(bytes=>{
    const transfer=new DataTransfer();

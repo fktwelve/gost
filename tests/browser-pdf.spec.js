@@ -11,12 +11,12 @@ function textPdf(complex = false, table = false, standaloneBottomCode = false) {
   const start=body.length;body+=`xref\n0 ${offsets.length}\n0000000000 65535 f \n`+offsets.slice(1).map(x=>String(x).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<< /Size ${offsets.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`;return Buffer.from(body);
 }
 test('static browser imports PDF and downloads editable DOCX without uploading', async ({page, baseURL},info) => {
+  test.skip(!previewEnabled, 'Requires a preview build: VITE_ENABLE_PDF_PREVIEW=1 npm run build');
   expect(new URL(baseURL).hostname).toBe('127.0.0.1');
   const unexpected=[];page.on('request',r=>{if(r.method()!=='GET'||!r.url().startsWith(baseURL+'/gost/'))unexpected.push(r.url());});
-  test.skip(!previewEnabled, 'Requires a preview build: VITE_ENABLE_PDF_PREVIEW=1 npm run build');
   await page.goto(previewPath);
   await expect(page.getByLabel('Исходный документ')).toHaveAttribute('accept', /pdf/);await page.getByLabel('Исходный документ').setInputFiles({name:'report.pdf',mimeType:'application/pdf',buffer:textPdf()});
-  const action=page.getByRole('button',{name:'Оформить документ'});await expect(action).toBeEnabled({timeout:40000});await action.click();
+
   const link=page.getByRole('link',{name:'Скачать DOCX'});await expect(link).toBeVisible({timeout:40000});const dl=page.waitForEvent('download');await link.click();const f=await dl;const out=info.outputPath('pdf-import.docx');mkdirSync(dirname(out),{recursive:true});await f.saveAs(out);
   execFileSync('python3',['-c','import zipfile,sys; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; assert b"Test document 12.345" in z.read("word/document.xml")',out]);expect(unexpected).toEqual([]);
 });
@@ -35,7 +35,7 @@ test('rectangular PDF grid yields an editable table with its original value', as
   await page.goto(previewPath);
   await expect(page.getByLabel('Исходный документ')).toHaveAttribute('accept', /pdf/);
   await page.getByLabel('Исходный документ').setInputFiles({name:'table.pdf',mimeType:'application/pdf',buffer:textPdf(false,true)});
-  const action=page.getByRole('button',{name:'Оформить документ'});await expect(action).toBeEnabled({timeout:40000});await action.click();
+
   const link=page.getByRole('link',{name:'Скачать DOCX'});await expect(link).toBeVisible({timeout:40000});const dl=page.waitForEvent('download');await link.click();const f=await dl;const out=info.outputPath('pdf-table.docx');mkdirSync(dirname(out),{recursive:true});await f.saveAs(out);
   execFileSync('python3',['-c','import zipfile,sys,xml.etree.ElementTree as E; z=zipfile.ZipFile(sys.argv[1]); assert z.testzip() is None; r=E.fromstring(z.read("word/document.xml")); n={"w":"http://schemas.openxmlformats.org/wordprocessingml/2006/main"}; t=r.findall(".//w:tbl",n); assert len(t)==1; assert len(t[0].findall("w:tr",n))==2; s=" ".join(x.text or "" for x in t[0].findall(".//w:t",n)); assert "0.012" in s or "0,012" in s',out]);
 });
@@ -64,7 +64,7 @@ for (const table of [false, true]) {
     await page.getByLabel('Исходный документ').setInputFiles({
       name:'bottom-code.pdf',mimeType:'application/pdf',buffer:textPdf(false,table,true),
     });
-    const action=page.getByRole('button',{name:'Оформить документ'});await expect(action).toBeEnabled({timeout:40000});await action.click();
+
     const link=page.getByRole('link',{name:'Скачать DOCX'});await expect(link).toBeVisible({timeout:40000});
     const dl=page.waitForEvent('download');await link.click();
     const out=info.outputPath('pdf-code.docx');mkdirSync(dirname(out),{recursive:true});await (await dl).saveAs(out);
@@ -87,8 +87,7 @@ test('ruled empty row and column survive the actual download',async ({page},info
   await page.goto(previewPath);
   await page.getByLabel('Исходный документ').setInputFiles({name:'grid.pdf',mimeType:'application/pdf',buffer:source});
   await expect(page.getByRole('status')).not.toContainText('сложная структура PDF');
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:20000});await action.click();
+
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   await expect(link).toBeVisible({timeout:40000});
   const dl=page.waitForEvent('download');await link.click();
@@ -112,8 +111,7 @@ test('vertical cell heights and directions survive DOCX worker download',async (
   ].join('\n'),input]);
   await page.goto(previewPath);
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:40000});await action.click();
+
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   await expect(link).toBeVisible({timeout:40000});
   const dl=page.waitForEvent('download');await link.click();
@@ -182,8 +180,7 @@ test('PDF figures stay local and preserve exact pixels, caption order and editab
   await page.goto(previewPath);
   await page.getByLabel('Исходный документ').setInputFiles({name:'figures.pdf',mimeType:'application/pdf',buffer:source});
   await expect(page.getByRole('status')).toContainText('рисунков: 2',{timeout:10000});
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:40000}); await action.click();
+
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   await expect(link).toBeVisible({timeout:40000});
   const pending=page.waitForEvent('download'); await link.click();
@@ -226,7 +223,7 @@ test('unsafe image on page two blocks the entire PDF, no partial download', asyn
     await page.goto(previewPath+'?case='+mode);
     await page.getByLabel('Исходный документ').setInputFiles({name:'illustrated.pdf',mimeType:'application/pdf',buffer:illustratedPdf(mode)});
     await expect(page.getByRole('status'), mode).toContainText('Страница 2: сложная структура PDF',{timeout:10000});
-    await expect(page.getByRole('button',{name:'Оформить документ'})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
     await expect(page.getByRole('link',{name:'Скачать DOCX'})).toHaveCount(0);
   }
 });
@@ -247,6 +244,6 @@ test('unmapped PDF glyph between a letter and exponent cannot disappear into DOC
   await page.goto(previewPath);
   await page.getByLabel('Исходный документ').setInputFiles({name:'missing-glyph.pdf',mimeType:'application/pdf',buffer:source});
   await expect(page.getByRole('status')).toContainText('Страница 2: не удалось распознать символ',{timeout:10000});
-  await expect(page.getByRole('button',{name:'Оформить документ'})).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
   await expect(page.getByRole('link',{name:'Скачать DOCX'})).toHaveCount(0);
 });

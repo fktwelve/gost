@@ -26,18 +26,16 @@ test('invisible correction and dropped link cannot alter the unlocked DOCX',asyn
     if(/^https?:/.test(r.url())&&(r.method()!=='GET'||new URL(r.url()).origin!==new URL(baseURL).origin))unexpected.push(r.url());
   });
   const input=page.getByLabel('Исходный документ');
-  const button=page.getByRole('button',{name:'Оформить документ'});
   const download=page.getByRole('link',{name:'Скачать DOCX'});
   for(const mode of ['invisible','alpha','white','layer','note','link']){
     await page.goto('/gost/#pdf-demo');
     await input.setInputFiles({name:mode+'.pdf',mimeType:'application/pdf',buffer:fixture(mode)});
     await expect(page.getByRole('status'),mode).toContainText(/Страница 2: сложная структура PDF/,{timeout:30_000});
-    await expect(button).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
     await expect(download).toHaveCount(0);
   }
   await input.setInputFiles({name:'visible.pdf',mimeType:'application/pdf',buffer:fixture('normal')});
-  await expect(button).toBeEnabled({timeout:60_000});
-  await button.click();
+
   await expect(download).toBeVisible({timeout:60_000});
   const ready=page.waitForEvent('download'); await download.click();
   const saved=await ready;const path=info.outputPath('visible-output.docx');await saved.saveAs(path);
@@ -95,7 +93,7 @@ for (const kind of ['mixed','superscript','subscript','reverse','minimum','table
     const status=page.getByRole('status');
     await expect(status).toContainText(/Страница 2:|PDF:\s*2\s*стр/,{timeout:30_000});
     expect(await status.innerText()).toMatch(/Страница 2:.*индекс/);
-    await expect(page.getByRole('button',{name:'Оформить документ'})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
     await expect(page.getByRole('link',{name:'Скачать DOCX'})).toHaveCount(0);
     expect(downloads).toEqual([]);
   });
@@ -107,9 +105,8 @@ test('native PDF Unicode units, same baseline, separate line and table digits su
   await page.getByLabel('Исходный документ').setInputFiles({
     name:'control.pdf',mimeType:'application/pdf',buffer:scriptPdf('control'),
   });
-  const button=page.getByRole('button',{name:'Оформить документ'});
   const link=page.getByRole('link',{name:'Скачать DOCX'});
-  await expect(button).toBeEnabled({timeout:60_000}); await button.click();
+
   await expect(link).toBeVisible({timeout:60_000});
   const ready=page.waitForEvent('download');await link.click();
   const out=info.outputPath('control.docx');await (await ready).saveAs(out);
@@ -134,9 +131,8 @@ test('numeric cells 1.4 pt apart across a border are separate measurements',asyn
   await page.getByLabel('Исходный документ').setInputFiles({
     name:'frame.pdf',mimeType:'application/pdf',buffer:scriptPdf('frame'),
   });
-  const button=page.getByRole('button',{name:'Оформить документ'});
   const link=page.getByRole('link',{name:'Скачать DOCX'});
-  await expect(button).toBeEnabled({timeout:60_000}); await button.click();
+
   await expect(link).toBeVisible({timeout:60_000});
   const ready=page.waitForEvent('download');await link.click();
   const out=info.outputPath('frame.docx');await (await ready).saveAs(out);
@@ -174,9 +170,8 @@ test('mixed-size signs and decimals remain exact inside editable cells',async ({
   ].join('\n')]);
   await page.goto('/gost/#pdf-demo');
   await page.getByLabel('Исходный документ').setInputFiles({name:'values.pdf',mimeType:'application/pdf',buffer:source});
-  const button=page.getByRole('button',{name:'Оформить документ'});
   const link=page.getByRole('link',{name:'Скачать DOCX'});
-  await expect(button).toBeEnabled({timeout:60_000}); await button.click();
+
   await expect(link).toBeVisible({timeout:60_000});
   const ready=page.waitForEvent('download');await link.click();
   const out=info.outputPath('numbers.docx');await (await ready).saveAs(out);
@@ -224,7 +219,6 @@ function ambiguousPdf(kind) {
 test('masks, duplicate ink, shifted units and attachments never leak into a partial DOCX',async ({page},info)=>{
   test.skip(!enabled,'Only the opt-in PDF demo build');
   const input=page.getByLabel('Исходный документ');
-  const button=page.getByRole('button',{name:'Оформить документ'});
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   const status=page.getByRole('status');
   const downloads=[];
@@ -234,13 +228,13 @@ test('masks, duplicate ink, shifted units and attachments never leak into a part
     await input.setInputFiles({name:kind+'.pdf',mimeType:'application/pdf',buffer:ambiguousPdf(kind)});
     await expect(status,kind).toContainText(/Страница 2:|вложен|PDF:\s*2\s*стр/,{timeout:30_000});
     expect(await status.innerText(),kind).toMatch(kind==='attachment'?/вложен/:/Страница 2: сложная структура PDF/);
-    await expect(button).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
     await expect(link).toHaveCount(0);
     expect(downloads).toEqual([]);
   }
   // An unrelated white background is not a mask over the value.
   await input.setInputFiles({name:'unmasked.pdf',mimeType:'application/pdf',buffer:ambiguousPdf('background')});
-  await expect(button).toBeEnabled({timeout:60_000}); await button.click();
+
   await expect(link).toBeVisible({timeout:60_000});
   const ready=page.waitForEvent('download');await link.click();
   const out=info.outputPath('unmasked.docx');await (await ready).saveAs(out);
@@ -309,7 +303,6 @@ test('tagged Writer subpixel clip needs a fully proved white image perimeter',as
   test.skip(!enabled,'Only the opt-in PDF demo build');
   const input=page.getByLabel('Исходный документ');
   const status=page.getByRole('status');
-  const button=page.getByRole('button',{name:'Оформить документ'});
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   const downloads=[];
   const unexpected=[];
@@ -321,14 +314,13 @@ test('tagged Writer subpixel clip needs a fully proved white image perimeter',as
   for(const kind of ['ink','outward','crop','opaque']){
     await input.setInputFiles({name:kind+'.pdf',mimeType:'application/pdf',buffer:writerInset(kind)});
     await expect(status,kind).toContainText(/Страница 2: сложная структура PDF/,{timeout:30_000});
-    await expect(button).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
     await expect(link).toHaveCount(0);
     expect(downloads).toEqual([]);
   }
   await input.setInputFiles({name:'white-padding.pdf',mimeType:'application/pdf',buffer:writerInset('white')});
   await expect(status).toContainText(/PDF: 2 стр.;.*рисунков: 1/,{timeout:30_000});
-  await expect(button).toBeEnabled({timeout:60_000});
-  await button.click();
+
   await expect(link).toBeVisible({timeout:60_000});
   const ready=page.waitForEvent('download');await link.click();
   const saved=info.outputPath('white-padding.docx');await (await ready).saveAs(saved);
@@ -417,7 +409,6 @@ test('standalone Writer grid: only a visibly separated, tagged trailing paragrap
   test.skip(!enabled,'Only the opt-in PDF demo build');
   const input=page.getByLabel('Исходный документ');
   const status=page.getByRole('status');
-  const button=page.getByRole('button',{name:'Оформить документ'});
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   const downloads=[],unexpected=[];
   page.on('download',d=>downloads.push(d.suggestedFilename()));
@@ -428,14 +419,13 @@ test('standalone Writer grid: only a visibly separated, tagged trailing paragrap
   for(const kind of ['crossing','extra','misordered','untagged']){
     await input.setInputFiles({name:kind+'.pdf',mimeType:'application/pdf',buffer:writerGridAfter(kind)});
     await expect(status,kind).toContainText(/Страница 2: сложная структура PDF/,{timeout:30_000});
-    await expect(button).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
     await expect(link).toHaveCount(0);
     expect(downloads).toEqual([]);
   }
   await input.setInputFiles({name:'tagged-grid.pdf',mimeType:'application/pdf',buffer:writerGridAfter('normal')});
   await expect(status).toContainText(/PDF: 2 стр.;.*таблиц: 1/,{timeout:30_000});
-  await expect(button).toBeEnabled({timeout:60_000});
-  await button.click();
+
   await expect(link).toBeVisible({timeout:60_000});
   const ready=page.waitForEvent('download');await link.click();
   const saved=info.outputPath('tagged-grid.docx');await (await ready).saveAs(saved);

@@ -3,8 +3,8 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
-function fixture(info, withCover=false) {
-  const point = info.outputPath(withCover?'with-cover.docx':'options.docx');
+function fixture(info, withCover=false, withToc=true) {
+  const point = info.outputPath(withCover?'with-cover.docx':withToc?'options.docx':'regular-notes.docx');
   mkdirSync(dirname(point), { recursive: true });
   execFileSync('python3', ['-c', [
     'from docx import Document',
@@ -20,7 +20,10 @@ function fixture(info, withCover=false) {
     ] : []),
     'd.add_heading("Измерения",1)',
     'd.add_paragraph("Проверочный абзац для назначения роли.")',
-    'd.add_heading("Список литературы",1)',
+    ...(withToc ? ['d.add_heading("Список литературы",1)'] : [
+      'from docx.enum.section import WD_SECTION_START',
+      'd.add_section(WD_SECTION_START.NEW_PAGE)',
+    ]),
     'd.add_paragraph("Проверочный источник. Москва, 2019.")',
     'd.save(sys.argv[1])',
   ].join('\n'), point]);
@@ -30,15 +33,10 @@ function fixture(info, withCover=false) {
 for (const existing of [false,true]) test(`only DOCX input and ${existing?'the original cover':'an editable blank cover'} in the actual download`, async ({page},info) => {
   const input=fixture(info,existing);
   await page.goto('/gost/');
-  await page.getByText('Титульный лист',{exact:true}).click();
+  await expect(page.getByText('Титульный лист',{exact:true})).toHaveCount(0);
   await expect(page.getByRole('button',{name:/Загрузить настройки титульника|Сохранить настройки титульника/})).toHaveCount(0);
   await expect(page.getByLabel('Шаблон титульного листа')).toHaveCount(0);
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:40000});
-  if (existing) await expect(page.getByText('Титульный лист взят из исходного файла.',{exact:true})).toBeVisible();
-  else await expect(page.getByText(/добавим шаблон/)).toBeVisible();
-  await action.click();
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   await expect(link).toBeVisible({timeout:40000});
   const ready=page.waitForEvent('download');await link.click();
@@ -69,32 +67,21 @@ for (const existing of [false,true]) test(`only DOCX input and ${existing?'the o
   ].join('\n'),out]);
 });
 
-test('settings, heading override and bibliography approval reach a downloaded document', async ({page},info) => {
+test('one-click preserves original text and has no editorial controls', async ({page},info) => {
   const input = fixture(info);
   await page.goto('/gost/');
+  const controls = async () => {
+    for (const text of ['Оформить документ','Что оформить','Проверить заголовки','Проверить список литературы','Титульный лист']) {
+      await expect(page.getByText(text,{exact:true})).toHaveCount(0);
+    }
+    await expect(page.getByRole('combobox')).toHaveCount(0);
+    await expect(page.getByRole('checkbox')).toHaveCount(0);
+  };
+  await controls();
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:30000});
-  await page.getByText('Что оформить',{exact:true}).click();
-  await expect(page.getByLabel('Уровни содержания')).toBeVisible();
-  await page.getByLabel('Уровни содержания').selectOption('2');
-  await page.getByLabel('Автоматическое содержание').uncheck();
-  await expect(page.getByLabel('Уровни содержания')).toHaveCount(0);
-  await page.getByText('Проверить заголовки').click();
-  await page.getByLabel('Показать обычные абзацы').check();
-  const candidate=page.locator('li').filter({hasText:'Проверочный абзац для назначения роли.'});
-  await candidate.getByRole('combobox').selectOption('unnumbered_heading');
-  await page.getByText('Проверить список литературы').click();
-  await page.getByRole('combobox',{name:/Тип источника/}).first().selectOption('book');
-  await page.getByLabel('Название',{exact:true}).fill('Проверенная учебная книга');
-  await page.getByLabel('Авторы',{exact:true}).fill('Иванов И. И.');
-  await page.getByLabel('Издатель',{exact:true}).fill('Учебное издательство');
-  const scope=page.locator('.source-entry').first();
-  await scope.getByLabel('Город',{exact:true}).fill('Москва');
-  await scope.getByLabel('Год',{exact:true}).fill('2026');
-  await action.click();
   const link=page.getByRole('link',{name:'Скачать DOCX'});
-  await expect(link).toBeVisible({timeout:30000});
+  await expect(link).toBeVisible({timeout:40_000});
+  await controls();
   const saved=page.waitForEvent('download');
   await link.click();
   const output=info.outputPath('options-out.docx');
@@ -107,9 +94,9 @@ test('settings, heading override and bibliography approval reach a downloaded do
     'from engine_py.fkgost.opc import W,children',
     'p=Package(Path(sys.argv[1]).read_bytes())',
     'lines={visible_text(n):paragraph_style(n) for n in children(body(p), W, "p")}',
-    'assert lines["Проверочный абзац для назначения роли."].endswith("FKUnnumbered")',
-    'assert any("Проверенная учебная книга" in line for line in lines)',
-    'assert contents_inventory(p)[2]==[]',
+    'assert lines["Проверочный абзац для назначения роли."]=="Normal"',
+    'assert any("Проверочный источник." in line and "2019" in line for line in lines)',
+    'assert contents_inventory(p)[2], "expected generated contents for this authored report"',
   ].join('\n'),output]);
 });
 
@@ -119,7 +106,8 @@ test('empty, unsupported and oversized files are rejected before formatting star
   for (const [name,n] of [['zero.docx',0], ['readme.txt',12], ['large.docx',20*1024*1024+1]]) {
     await picker.setInputFiles({name,mimeType:'application/octet-stream',buffer:Buffer.alloc(n)});
     await expect(page.getByRole('status')).toContainText('Выберите непустой DOCX до 20 МБ.');
-    await expect(page.getByRole('button',{name:'Оформить документ'})).toBeDisabled();
+    await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
+    await expect(page.locator('.status .progress')).toHaveCount(0);
     await expect(page.getByRole('link',{name:'Скачать DOCX'})).toHaveCount(0);
   }
 });
@@ -136,13 +124,9 @@ test('protected cover size warning is visible and the original form is not resiz
   ].join('\n'),input]);
   await page.goto('/gost/');
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:40000});
-  await action.click();
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   await expect(link).toBeVisible({timeout:40000});
-  await expect(page.locator('.output')).toContainText('Требуется проверка изменений');
-  await expect(page.locator('.output')).toContainText('Титульный лист требует проверки');
+  await expect(page.locator('.output')).toContainText('Сложная вёрстка исходного титульного листа сохранена.');
   const ready=page.waitForEvent('download');await link.click();
   await (await ready).saveAs(output);
   execFileSync('python3',['-c',[
@@ -154,27 +138,35 @@ test('protected cover size warning is visible and the original form is not resiz
   ].join('\n'),input,output]);
 });
 
-test('editing export settings revokes the stale download and applies the new settings', async ({page},info) => {
+test('replacing a file revokes the stale download and recalculates automatic contents', async ({page},info) => {
   await page.goto('/gost/');
-  await page.getByLabel('Исходный документ').setInputFiles(fixture(info));
-  const format = page.getByRole('button', {name:'Оформить документ'});
-  const link = page.getByRole('link', {name:'Скачать DOCX'});
-  await expect(format).toBeEnabled({timeout:40_000});
-  await page.getByText('Что оформить',{exact:true}).click();
-  const toc = page.getByLabel('Автоматическое содержание');
-  await expect(toc).toBeChecked();
+  await page.evaluate(() => {
+    const revoke=URL.revokeObjectURL;
+    globalThis.revokedURLs=[];
+    URL.revokeObjectURL = (url) => {
+      globalThis.revokedURLs.push(url);
+      return revoke.call(URL,url);
+    };
+  });
+  const input=page.getByLabel('Исходный документ');
+  const link=page.getByRole('link',{name:'Скачать DOCX'});
+  let last;
   for (const enabled of [true,false]) {
-    if (!enabled) {
-      await toc.uncheck();
-      await expect(link).toHaveCount(0);
-      await expect(format).toBeEnabled();
+    const source=fixture(info,false,enabled);
+    await input.setInputFiles(source);
+    if (last) {
+      await expect.poll(() => page.evaluate(url => globalThis.revokedURLs.includes(url),last)).toBe(true);
     }
-    await format.click();
     await expect(link).toBeVisible({timeout:40_000});
-    const ready = page.waitForEvent('download');
+    const href=await link.getAttribute('href');
+    expect(href).not.toBe(last);
+    last=href;
+    const ready=page.waitForEvent('download');
     await link.click();
-    const out = info.outputPath(enabled ? 'with-toc.docx' : 'without-toc.docx');
-    await (await ready).saveAs(out);
+    const out=info.outputPath(enabled ? 'with-toc.docx' : 'without-toc.docx');
+    const actual=await ready;
+    expect(actual.suggestedFilename()).toBe((enabled?'options':'regular-notes')+'_fkgost-full16-next.docx');
+    await actual.saveAs(out);
     execFileSync('python3',['-c',[
       'from pathlib import Path',
       'from engine_py.fkgost.opc import Package',
@@ -186,9 +178,9 @@ test('editing export settings revokes the stale download and applies the new set
   }
 });
 
-test('editing settings during export ignores a late worker result', async ({page},info) => {
+test('replacing an input during export ignores a late worker result', async ({page},info) => {
   await page.goto('/gost/');
-  // Hold the first real export reply, not the underlying analysis or output.
+  // Hold a real export reply; the replacement uses the real worker and core.
   await page.evaluate(() => {
     window.Worker = class extends window.Worker {
       constructor(...args) {
@@ -201,16 +193,24 @@ test('editing settings during export ignores a late worker result', async ({page
       }
     };
   });
-  await page.getByLabel('Исходный документ').setInputFiles(fixture(info));
-  const format = page.getByRole('button', {name:'Оформить документ'});
-  const link = page.getByRole('link', {name:'Скачать DOCX'});
-  await expect(format).toBeEnabled({timeout:40_000});
-  await page.getByText('Что оформить',{exact:true}).click();
-  await format.click();
+  const input=page.getByLabel('Исходный документ');
+  const link=page.getByRole('link',{name:'Скачать DOCX'});
+  await input.setInputFiles(fixture(info));
   await page.waitForFunction(() => !!window.releaseExport, null, {timeout:40_000});
-  await expect(format).toBeDisabled();
-  await page.getByLabel('Автоматическое содержание').uncheck();
-  await page.evaluate(() => window.releaseExport());
-  await expect(format).toBeEnabled();
   await expect(link).toHaveCount(0);
+  await input.setInputFiles(fixture(info,false,false));
+  await page.evaluate(() => window.releaseExport());
+  await expect(link).toHaveAttribute('download','regular-notes_fkgost-full16-next.docx',{timeout:40_000});
+  const ready=page.waitForEvent('download');
+  await link.click();
+  const out=info.outputPath('after-replacement.docx');
+  await (await ready).saveAs(out);
+  execFileSync('python3',['-c',[
+    'from pathlib import Path',
+    'from engine_py.fkgost.opc import Package',
+    'from engine_py.fkgost.fields import has_field',
+    'import sys',
+    'doc=Package(Path(sys.argv[1]).read_bytes()).document',
+    'assert not has_field(doc,"TOC"),"stale report with contents was delivered"',
+  ].join('\n'),out]);
 });

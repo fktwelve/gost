@@ -13,7 +13,6 @@ const docxType='application/vnd.openxmlformats-officedocument.wordprocessingml.d
 const app='/gost/';
 const mode = (page,text) => page.getByRole('tab',{name:text,exact:true});
 const input = page => page.getByLabel('Исходный документ');
-const format = page => page.getByRole('button',{name:'Оформить документ'});
 const link = page => page.getByRole('link',{name:'Скачать DOCX'});
 const doc = () => execFileSync('python3',['-c',[
   'from docx import Document','from io import BytesIO','import sys',
@@ -32,9 +31,7 @@ async function pdf(unsupported=false) {
   return Buffer.from(await d.save({useObjectStreams:false}));
 }
 async function download(page, info, base, expected) {
-  await expect(format(page)).toBeEnabled({timeout:60_000});
-  const analyzedAt=performance.now();
-  await format(page).click();
+  const uploadedAt=performance.now();
   await expect(link(page)).toBeVisible({timeout:60_000});
   const ready=page.waitForEvent('download');
   await link(page).click();
@@ -51,7 +48,7 @@ async function download(page, info, base, expected) {
     'for k in ["left","right","top","bottom"]: assert abs(getattr(s,k+"_margin").twips-expected_margins[k]) <= 1',
     'assert s.different_first_page_header_footer',
   ].join('\n'),path,expected]);
-  return {formatToDownloadMs:Math.round(producedAt-analyzedAt)};
+  return {awaitDownloadMs:Math.round(producedAt-uploadedAt)};
 }
 function bytes(name,mimeType,buffer){return {name,mimeType,buffer};}
 
@@ -90,10 +87,10 @@ test('demo separates file types, downloads exact editable content in each tab, a
   await expect(file).toHaveAttribute('accept',/\.pdf/);
   await expect(file).not.toHaveAttribute('accept',/\.docx/i);
   await expect(link(page)).toHaveCount(0);
-  await expect(format(page)).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
   await file.setInputFiles(bytes('wrong.docx',docxType,doc()));
   await expect(page.getByRole('status')).toContainText(/PDF/i);
-  await expect(format(page)).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
   const pdfBytes=await pdf();
   const startPdf=performance.now();
   await file.setInputFiles(bytes('input.pdf',pdfType,pdfBytes));
@@ -108,11 +105,11 @@ test('demo separates file types, downloads exact editable content in each tab, a
   await a.click();
   await expect(a).toHaveAttribute('aria-selected','true');
   await expect(link(page)).toHaveCount(0);
-  await expect(format(page)).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
   await page.goBack();
   await expect(b).toHaveAttribute('aria-selected','true');
   await expect(link(page)).toHaveCount(0);
-  await expect(format(page)).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth)).toBeLessThanOrEqual(391);
   expect(unexpected).toEqual([]);
 });
@@ -124,7 +121,7 @@ test('direct link never downloads a partial preview on an unsupported second pag
   await expect(input(page)).toHaveAttribute('accept',/\.pdf/);
   await input(page).setInputFiles(bytes('partial-not-allowed.pdf',pdfType,await pdf(true)));
   await expect(page.getByRole('status')).toContainText(/страница\s+2/i,{timeout:60_000});
-  await expect(format(page)).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
   await expect(link(page)).toHaveCount(0);
 });
 
@@ -155,7 +152,7 @@ test('PDF refusal does not reappear after leaving and returning by history', asy
   await expect(status).toHaveCount(1);
   await expect(status).toHaveText('');
   await expect(status).toBeHidden();
-  await expect(format(page)).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
   await expect(link(page)).toHaveCount(0);
 });
 
@@ -176,7 +173,7 @@ test('PDF demo does not concatenate staggered columns on page two', async ({page
   await page.goto(app+'#pdf-demo');
   await input(page).setInputFiles(bytes('staggered.pdf',pdfType,Buffer.from(await source.save({useObjectStreams:false}))));
   await expect(page.getByRole('status')).toContainText(/страница\s+2/i,{timeout:60_000});
-  await expect(format(page)).toBeDisabled();
+  await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
   await expect(link(page)).toHaveCount(0);
 });
 
@@ -199,7 +196,7 @@ test('whole-page rectangle is accepted, but partial/complex clips and masks stil
       await download(page,info,'writer-like-page-clip','Original pressure: 12.345 MPa, sample 004217.');
     }else{
       await expect(page.getByRole('status')).toContainText(/страница\s+1/i,{timeout:60_000});
-      await expect(format(page)).toBeDisabled();
+      await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);
       await expect(link(page)).toHaveCount(0);
     }
   }

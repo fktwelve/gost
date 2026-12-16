@@ -185,7 +185,8 @@ def exercise_inputs(js, load, file_input, absent_pdf_controls, source, pdf_path,
         """), 15, "real PDF input refusal")
         require(js("""
           return !document.querySelector('a[download]') && !document.querySelector('.file-summary') &&
-            Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Оформить документ')?.disabled===true
+            !document.querySelector('.status .progress') &&
+            !Array.from(document.querySelectorAll('button')).some(b=>b.textContent.trim()==='Оформить документ')
         """), "PDF refusal exposed a result or enabled formatting")
         require(not actual.exists() and not any(actual.parent.glob(pdf_path.stem + "*")) and
                 absent_pdf_controls(), "Unexpected download or PDF control after refusal")
@@ -300,15 +301,9 @@ def main():
         pdf_route, pdf_error = exercise_inputs(js, load, file_input, absent_pdf_controls, source, pdf_path, actual)
         print("Native DOCX selection and exact bytes verified", flush=True)
         wait_for(lambda: js("""
-          return Array.from(document.querySelectorAll('button'))
-            .some(b=>b.textContent.trim()==='Оформить документ' && !b.disabled)
-        """), 90, "real DOCX analysis")
-        button = cmd("POST", "/element", {"using": "xpath", "value": "//button[normalize-space(.)='Оформить документ']"})
-        cmd("POST", f"/element/{button['element-6066-11e4-a52e-4f735466cecf']}/click", {})
-        wait_for(lambda: js("""
           const a=document.querySelector('a[download]');
           return Boolean(a && a.href.startsWith('blob:') && a.download==='safari-control_fkgost-full16-next.docx');
-        """), 90, "download anchor with expected filename")
+        """), 95, "automatically formatted download anchor with expected filename")
         link = cmd("POST", "/element", {"using": "css selector", "value": "a[download]"})
         cmd("POST", f"/element/{link['element-6066-11e4-a52e-4f735466cecf']}/click", {})
         wait_for(lambda: complete(actual), 60, "fresh physical Safari DOCX download (not a blob read)")

@@ -18,7 +18,7 @@ test('classic Writer continuation requires one global table and all visibly prov
     if(q.method()==='GET'&&new URL(q.url()).origin===new URL(baseURL).origin)return r.continue();
     external.push(q.url());return r.abort();
   });
-  const input=page.getByLabel('Исходный документ'),format=page.getByRole('button',{name:'Оформить документ'}),
+  const input=page.getByLabel('Исходный документ'),
     download=page.getByRole('link',{name:'Скачать DOCX'}),status=page.getByRole('status');
   try{
     execFileSync('python3',['-B','tests/writer_multipage_fixture.py',dir],{timeout:95_000});
@@ -26,12 +26,12 @@ test('classic Writer continuation requires one global table and all visibly prov
     for(const n of ['two','missing']){
       await input.setInputFiles(join(dir,n+'.pdf'));
       await expect(status,n).toContainText(/Страница [1-9]: сложная структура PDF/,{timeout:60_000});
-      await expect(format).toBeDisabled();await expect(download).toHaveCount(0);
+      await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);await expect(download).toHaveCount(0);
       expect(allDownloads).toEqual([]);
     }
     await input.setInputFiles(join(dir,'normal.pdf'));
     await expect(status).toContainText(/PDF: 2 стр.;.*таблиц: 1/,{timeout:60_000});
-    await expect(format).toBeEnabled({timeout:60_000});await format.click();await expect(download).toBeVisible({timeout:180_000});
+    await expect(download).toBeVisible({timeout:180_000});
     const next=page.waitForEvent('download');await download.click();
     const saved=info.outputPath('writer-multipage.docx');
     await (await next).saveAs(saved);

@@ -10,9 +10,7 @@ test('manual contents with no headings is centered immediately, source rows stay
     'from pathlib import Path;import sys;from scripts.stress_matrix import fixture;Path(sys.argv[1]).write_bytes(fixture(6)[0])',input]);
   await page.goto('/gost/');
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:60_000});
-  await action.click();
+
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   await expect(link).toBeVisible({timeout:60_000});
   const ready=page.waitForEvent('download');

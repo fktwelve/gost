@@ -15,9 +15,7 @@ test('a detached figure caption joins its own image while the explanatory prose 
   ].join('\n'),input]);
   await page.goto('/gost/');
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:30000});
-  await action.click();
+
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   await expect(link).toBeVisible({timeout:30000});
   const ready=page.waitForEvent('download');await link.click();
@@ -47,9 +45,7 @@ test('a comparative table reuses its verified source label in the downloaded DOC
   ].join('\n'),input]);
   await page.goto('/gost/');
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:30000});
-  await action.click();
+
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   await expect(link).toBeVisible({timeout:30000});
   const ready=page.waitForEvent('download');await link.click();
@@ -82,11 +78,10 @@ for (const bare of [false,true]) test((bare ? 'number-only table caption' : 'pla
     const output=info.outputPath('copy'+n+'.docx');
     await page.goto('/gost/');
     await page.getByLabel('Исходный документ').setInputFiles(source);
-    const action=page.getByRole('button',{name:'Оформить документ'});
-    await expect(action).toBeEnabled({timeout:60000});await action.click();
+
     const link=page.getByRole('link',{name:'Скачать DOCX'});
     await expect(link).toBeVisible({timeout:60000});
-    await expect(page.getByText(/Таблицы № 1: добавьте/).first()).toBeAttached();
+    await expect(page.locator('.output')).toContainText('Названия, которых не было в исходнике, не придуманы.');
     const ready=page.waitForEvent('download');await link.click();
     await (await ready).saveAs(output);
     execFileSync('python3',['-c',[
@@ -114,13 +109,10 @@ test('a missing table target cannot become a generated REF on re-upload', async 
     const output = info.outputPath('round'+n+'.docx');
     await page.goto('/gost/');
     await page.getByLabel('Исходный документ').setInputFiles(source);
-    const action = page.getByRole('button', {name:'Оформить документ'});
-    await expect(action).toBeEnabled({timeout:30000});
-    await action.click();
+
     const link = page.getByRole('link', {name:'Скачать DOCX'});
     await expect(link).toBeVisible({timeout:30000});
-    await expect(page.getByText(/Таблицы № 2: добавьте/).first()).toBeAttached();
-    await expect(page.getByText(/Неоднозначные номера и ссылки сохранены/).first()).toBeAttached();
+    await expect(page.locator('.output')).toContainText('Названия, которых не было в исходнике, не придуманы.');
     const ready = page.waitForEvent('download');
     await link.click();
     await (await ready).saveAs(output);
@@ -157,13 +149,10 @@ test('a tab before a fixed signature does not hide a missing font size', async (
   ].join('\n'),input]);
   await page.goto('/gost/');
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action=page.getByRole('button',{name:'Оформить документ'});
-  await expect(action).toBeEnabled({timeout:40000});
-  await action.click();
+
   const link=page.getByRole('link',{name:'Скачать DOCX'});
   await expect(link).toBeVisible({timeout:40000});
-  await expect(page.locator('.output')).toContainText('Требуется проверка изменений');
-  await expect(page.locator('.output')).toContainText('Титульный лист требует проверки');
+  await expect(page.locator('.output')).toContainText('Сложная вёрстка исходного титульного листа сохранена.');
   const ready=page.waitForEvent('download');await link.click();
   await (await ready).saveAs(output);
   execFileSync('python3',['-c',[
@@ -190,13 +179,10 @@ test('the full chapter number survives download, diagnostics and re-upload', asy
     const output = info.outputPath('chapter-result' + n + '.docx');
     await page.goto('/gost/');
     await page.getByLabel('Исходный документ').setInputFiles(source);
-    const action = page.getByRole('button', {name:'Оформить документ'});
-    await expect(action).toBeEnabled({timeout:30000});
-    await action.click();
+
     const link = page.getByRole('link', {name:'Скачать DOCX'});
     await expect(link).toBeVisible({timeout:30000});
-    await expect(page.locator('.output')).toContainText('Составные номера таблиц и рисунков сохранены');
-    await expect(page.locator('.output')).toContainText('Таблицы № 7.3: добавьте названия');
+    await expect(page.locator('.output')).toContainText('Названия, которых не было в исходнике, не придуманы.');
     const ready = page.waitForEvent('download');
     await link.click();
     await (await ready).saveAs(output);

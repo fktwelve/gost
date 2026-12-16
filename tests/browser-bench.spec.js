@@ -17,9 +17,7 @@ test('desktop memory and time for nominal 1, 5, 10 and 20 MiB', async ({ browser
     ].join('\n'), input, String(size)]);
     const operationStart = Date.now();
     await page.getByLabel('Исходный документ').setInputFiles(input);
-    const action = page.getByRole('button', { name: 'Оформить документ' });
-    await expect(action).toBeEnabled({ timeout: 90_000 });
-    await action.click();
+
     const link = page.getByRole('link', { name: 'Скачать DOCX' });
     await expect(link).toBeVisible({ timeout: 90_000 });
     const panel = page.locator('.output');

@@ -29,9 +29,7 @@ test('format and download locally with CPython parity', async ({ page, baseURL }
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto('/gost/');
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action = page.getByRole('button', { name: 'Оформить документ' });
-  await expect(action).toBeEnabled({ timeout: 20_000 });
-  await action.click();
+
   const link = page.getByRole('link', { name: 'Скачать DOCX' });
   await expect(link).toBeVisible({ timeout: 20_000 });
   const resultPromise = page.waitForEvent('download');
@@ -86,8 +84,8 @@ test('reject invalid DOCX, cancel a job and retry successfully', async ({ page }
   await expect(cancel).toBeVisible();
   await cancel.click();
   await expect.poll(probe).toEqual({ posted: 1, terminated: 1, forwarded: 0 });
-  await page.getByRole('button', { name: 'Повторить анализ' }).click();
-  await expect(page.getByRole('button', { name: 'Оформить документ' })).toBeEnabled({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Повторить обработку' }).click();
+  await expect(page.getByRole('link', { name: 'Скачать DOCX' })).toBeVisible({ timeout: 40_000 });
   await expect.poll(probe).toEqual({ posted: 2, terminated: 1, forwarded: 1 });
 });
 
@@ -119,10 +117,11 @@ test('approved light palette and clean header survive OS theme and viewport chan
   await expect(header).toBeVisible();
   await expect(header).not.toContainText('Обработка на устройстве');
   await expect(header).not.toContainText(/full-\d+/);
+  await expect(page.locator('.card.preferences')).toHaveCount(0);
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await page.setViewportSize({ width, height });
     const palette = () => page.evaluate(() => {
-      const selectors = ['html', 'body', '#root', '.topbar', '.intro', '.card.document', '.card.preferences', '.dropzone'];
+      const selectors = ['html', 'body', '#root', '.topbar', '.intro', '.card.document', '.dropzone'];
       return selectors.map(selector => {
         const node = document.querySelector(selector);
         if (!node) throw new Error('Missing layout node: ' + selector);
@@ -133,8 +132,8 @@ test('approved light palette and clean header survive OS theme and viewport chan
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
     const light = await palette();
     for (const index of [0, 1, 2]) expect(light[index][0]).toBe('rgb(245, 247, 251)');
-    for (const index of [3, 5, 6]) expect(light[index][0]).toBe('rgb(255, 255, 255)');
-    expect(light[7][0]).toBe('rgb(244, 248, 255)');
+    for (const index of [3, 5]) expect(light[index][0]).toBe('rgb(255, 255, 255)');
+    expect(light[6][0]).toBe('rgb(244, 248, 255)');
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
     expect(await palette()).toEqual(light);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);

@@ -119,8 +119,8 @@ class WriterSubstitutionTests(unittest.TestCase):
             "backend": "LibreOffice Writer via UNO", "renderer": "Writer PDF export",
             "browser": "Chromium", "uno_page_counts": [4, 3], "rendered_page_counts": [4, 3],
             "toc_exact_targets": 2, "verified_title_pages": 2, "writer_version": "LibreOffice 26.8.0.3",
-            "digests": dict(zip(("input_docx", "with_toc_docx", "without_toc_docx",
-                                 "with_toc_pdf", "without_toc_pdf"), (x*64 for x in "cdef0")))}
+            "digests": dict(zip(("input_docx", "input_without_toc_docx", "with_toc_docx", "without_toc_docx",
+                                 "with_toc_pdf", "without_toc_pdf"), (x*64 for x in "cdef01")))}
 
     def test_exact_fresh_writer_without_mutating_word_status(self):
         from contextlib import redirect_stdout

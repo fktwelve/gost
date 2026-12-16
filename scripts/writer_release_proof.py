@@ -39,7 +39,7 @@ def valid_proof(proof, actual):
     if not isinstance(version, str) or not VERSION.fullmatch(version):
         return False
     digests = proof.get("digests")
-    operands = {"input_docx", "with_toc_docx", "without_toc_docx", "with_toc_pdf", "without_toc_pdf"}
+    operands = {"input_docx", "input_without_toc_docx", "with_toc_docx", "without_toc_docx", "with_toc_pdf", "without_toc_pdf"}
     return (isinstance(digests, dict) and set(digests) == operands
             and all(isinstance(value, str) and HEX.fullmatch(value) for value in digests.values())
             and len(set(digests.values())) == len(operands))
@@ -74,14 +74,15 @@ def collect(actual, root):
         env = os.environ | {"CI": "true", "VITE_ENABLE_PDF_DEMO": "0", "VITE_ENABLE_PDF_PREVIEW": "0"}
         subprocess.run(["node", str(root/"node_modules/@playwright/test/cli.js"), "test",
                         "tests/browser-options.spec.js", "--project=chromium", "--workers=1",
-                        "--grep=editing export settings revokes the stale download and applies the new settings$",
+                        "--grep=replacing a file revokes the stale download and recalculates automatic contents$",
                         "--reporter=line", "--output", str(tmp/"browser")],
                        cwd=root, env=env, check=True, timeout=160)
         verify_artifact()
         candidates = sorted((tmp/"browser").glob("*/with-toc.docx"))
         prove(len(candidates) == 1, "expected exactly one fresh browser result")
         paths = {name: candidates[0].with_name(file) for name, file in
-                 (("input_docx", "options.docx"), ("with_toc_docx", "with-toc.docx"),
+                 (("input_docx", "options.docx"), ("input_without_toc_docx", "regular-notes.docx"),
+                  ("with_toc_docx", "with-toc.docx"),
                   ("without_toc_docx", "without-toc.docx"))}
         for path in paths.values():
             prove(path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(tmp),

@@ -35,14 +35,12 @@ test('independent PDF imports download byte-identical editable DOCX', async ({pa
     if (i) await page.goto('about:blank');
     await page.goto('/gost/#pdf-demo');
     const input=page.getByLabel('Исходный документ');
-    const format=page.getByRole('button',{name:'Оформить документ'});
     const link=page.getByRole('link',{name:'Скачать DOCX'});
     await expect(link).toHaveCount(0);
     started.push(Date.now());
     await input.setInputFiles({name:'zip-repeat.pdf', mimeType:'application/pdf', buffer});
     await expect(page.getByRole('status')).toContainText(/PDF: 1 стр.;.*таблиц: 1/,{timeout:60_000});
-    await expect(format).toBeEnabled({timeout:60_000});
-    await format.click();
+
     await expect(link).toBeVisible({timeout:60_000});
     const pending=page.waitForEvent('download');
     await link.click();
