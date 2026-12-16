@@ -14,6 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from scripts.audit_release import DISTRIBUTION, RELEASE_FILES
 from scripts.pages_artifact import require_approval, require_docx_only_approval
+from scripts.writer_release_proof import check_handoff
 
 ROOT = Path(__file__).resolve().parents[1]
 BASE = "https://fktwelve.github.io/gost/"
@@ -40,7 +41,7 @@ def verify_file(item: tuple[str, str]) -> tuple[str, int]:
     return name, len(raw)
 
 
-def checked_inventory(pin, mode):
+def checked_inventory(pin, mode, *, writer_proof_path=None, writer_proof_sha=''):
     files = pin["files"]
     required = {"index.html", "runtime-0.27.0/pyodide.mjs", "runtime-0.27.0/pyodide.asm.wasm",
                 "runtime-0.27.0/pyodide-lock.json", "runtime-0.27.0/python_stdlib.zip"}
@@ -57,8 +58,16 @@ def checked_inventory(pin, mode):
         raise ValueError("manifest checksum or size does not match the Pages inventory")
     evidence, readiness = [json.loads((ROOT / "gates" / name).read_text(encoding="utf-8"))
                            for name in RELEASE_FILES[mode]]
-    approve = require_docx_only_approval if mode == "docx-only" else require_approval
-    approve(pin, evidence, readiness)
+    if mode == "docx-only":
+        if writer_proof_sha and writer_proof_path is None:
+            raise ValueError("Missing immutable Writer proof path from validation")
+        proof = (check_handoff(writer_proof_path, writer_proof_sha, evidence, readiness)
+                 if writer_proof_path is not None else None)
+        require_docx_only_approval(pin, evidence, readiness, fresh_writer=(lambda: proof) if proof else None)
+    else:
+        if writer_proof_path is not None or writer_proof_sha:
+            raise ValueError("Unexpected Writer proof for PDF publication")
+        require_approval(pin, evidence, readiness)
     return files
 
 
@@ -79,6 +88,8 @@ def main() -> int:
     p.add_argument("manifest", type=Path)
     p.add_argument("--mode", choices=("docx-only", "pdf-demo"), required=True)
     p.add_argument("--output", type=Path, required=True)
+    p.add_argument("--writer-proof", type=Path,
+                   help="Immutable receipt from this run's validation job, checked against FKGOST_WRITER_PROOF_SHA")
     a = p.parse_args()
     output = a.output.resolve()
     if output.is_relative_to(ROOT):
@@ -86,7 +97,8 @@ def main() -> int:
     output.mkdir(parents=True, exist_ok=False)
     try:
         pin = json.loads(a.manifest.read_text(encoding="utf-8"))
-        files = checked_inventory(pin, a.mode)
+        files = checked_inventory(pin, a.mode, writer_proof_path=a.writer_proof,
+                                  writer_proof_sha=os.getenv("FKGOST_WRITER_PROOF_SHA", ""))
         # Fail before any synthetic upload when the live site is not this candidate.
         checked = verify_all(files, pin["bytes"])
     except (OSError, ValueError, KeyError) as exc:

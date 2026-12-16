@@ -270,6 +270,31 @@ def verify_download(source, actual):
     require(source.read_bytes() != actual.read_bytes(), "Input was copied instead of formatted")
 
 
+def native_review_commit(env):
+    """Derive the checked-out SHA from a trusted same-repository CI event."""
+    repository = "fktwelve/gost"
+    require(env.get("GITHUB_ACTIONS") == "true" and env.get("FKGOST_RUNNER_ENVIRONMENT") == "github-hosted"
+            and env.get("GITHUB_REPOSITORY") == repository, "Requires exact ephemeral review branch")
+    if env.get("GITHUB_EVENT_NAME") == "push":
+        require(env.get("GITHUB_REF") == BRANCH, "Unexpected Safari review branch")
+        sha = env.get("GITHUB_SHA")
+    elif env.get("GITHUB_EVENT_NAME") == "pull_request":
+        event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        head = event["pull_request"]["head"]
+        require(event["action"] == "synchronize" and event["number"] == 6
+                and head["repo"]["full_name"] == repository
+                and event["pull_request"]["base"]["ref"] == "main"
+                and env.get("GITHUB_REF") == "refs/pull/6/merge"
+                and BRANCH == "refs/heads/review/docx-ba8440d"
+                and "refs/heads/" + head["ref"] == BRANCH, "Unexpected Safari review PR")
+        sha = head["sha"]
+    else:
+        raise ValueError("Unexpected Safari review event")
+    require(isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{40}", sha)
+            and sha == env.get("FKGOST_NATIVE_HEAD_SHA"), "Unexpected Safari review commit")
+    return sha
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
@@ -277,10 +302,8 @@ def main():
     args = parser.parse_args()
     require(platform.system() == "Darwin" and platform.machine() == "x86_64" and
             platform.mac_ver()[0].split(".")[0] == "15", "Requires macOS 15 Intel")
-    require(os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("FKGOST_RUNNER_ENVIRONMENT") == "github-hosted" and
-            os.getenv("GITHUB_EVENT_NAME") == "push" and os.getenv("GITHUB_REPOSITORY") == "fktwelve/gost"
-            and os.getenv("GITHUB_REF") == BRANCH, "Requires exact ephemeral review branch")
-    require(Path.cwd().resolve() == ROOT and shell("git", "rev-parse", "HEAD") == os.environ["GITHUB_SHA"],
+    candidate_sha = native_review_commit(os.environ)
+    require(Path.cwd().resolve() == ROOT and shell("git", "rev-parse", "HEAD") == candidate_sha,
             "Unexpected checkout")
     require("DOES NOT REQUIRE" in subprocess.check_output(
             ["/usr/bin/automationmodetool"], stderr=subprocess.STDOUT, text=True, timeout=15),
@@ -356,7 +379,7 @@ def main():
             summary = dict(scope="macOS Safari DOCX-only smoke, not release approval",
                            status="HOLD", docx_smoke="PASS", pdf_refusal="NOT RUN", word_native="NOT RUN",
                            workflow_run_id=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"],
-                           candidate_sha=os.environ["GITHUB_SHA"], macOS=platform.mac_ver()[0],
+                           candidate_sha=candidate_sha, macOS=platform.mac_ver()[0],
                            safari=version, route="XCUIApplication/NSOpenPanel",
                            pages_sha256=PAGES, core_sha256=CORE, synthetic_input_sha256=original,
                            native_docx_picker=True, physical_download=True, semantic_cpython_parity=True,

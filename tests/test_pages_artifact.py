@@ -192,6 +192,44 @@ class WriterSubstitutionTests(unittest.TestCase):
         ready = {k:v for k,v in self.ready.items() if k != "docx_compatibility"}
         require_docx_only_approval(self.identity, word | {"word_native": "PASS"}, ready)
 
+    def test_public_manifest_only_accepts_same_run_verified_writer_receipt(self):
+        import hashlib
+        import json
+        from unittest.mock import patch
+        from scripts.verify_live_pages import checked_inventory
+        names = ("index.html", "runtime-0.27.0/pyodide.mjs", "runtime-0.27.0/pyodide.asm.wasm",
+                 "runtime-0.27.0/pyodide-lock.json", "runtime-0.27.0/python_stdlib.zip")
+        files = {name: hashlib.sha256(name.encode()).hexdigest() for name in names}
+        inventory = hashlib.sha256()
+        for name in sorted(files, key=lambda x: x.split("/")):
+            inventory.update(name.encode() + b"\0" + bytes.fromhex(files[name]))
+        admit = {"pages_sha256": inventory.hexdigest()}
+        manifest = self.identity | admit | {"files": files, "bytes": 1040}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/"gates").mkdir()
+            (root/"gates"/"release-docx-only-evidence.json").write_text(json.dumps(self.evidence | admit))
+            (root/"gates"/"release-docx-only-readiness.json").write_text(json.dumps(self.ready | admit))
+            receipt = root/"receipt.json"
+            data = json.dumps(self.proof | admit).encode()
+            receipt.write_bytes(data)
+            verified = hashlib.sha256(data).hexdigest()
+            with patch("scripts.verify_live_pages.ROOT", root):
+                with self.assertRaisesRegex(ValueError, "fresh_writer_proof_required"):
+                    checked_inventory(manifest, "docx-only")
+                with self.assertRaisesRegex(ValueError, "Missing immutable"):
+                    checked_inventory(manifest, "docx-only", writer_proof_sha=verified)
+                self.assertEqual(checked_inventory(manifest, "docx-only", writer_proof_path=receipt,
+                                                   writer_proof_sha=verified), files)
+                changed_core = manifest | {"core_sha256": "f"*64}
+                with self.assertRaisesRegex(ValueError, "core_sha256"):
+                    checked_inventory(changed_core, "docx-only", writer_proof_path=receipt,
+                                      writer_proof_sha=verified)
+                receipt.write_bytes(data + b" ")
+                with self.assertRaisesRegex(ValueError, "changed after validation"):
+                    checked_inventory(manifest, "docx-only", writer_proof_path=receipt,
+                                      writer_proof_sha=verified)
+
     def test_deploy_handoff_rejects_replaced_or_missing_receipt_and_does_not_run_writer(self):
         import hashlib
         import json

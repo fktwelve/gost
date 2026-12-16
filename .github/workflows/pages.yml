@@ -195,7 +195,7 @@ jobs:
         uses: actions/deploy-pages@v4
   verify_public_pages:
     name: Verify published bytes and download a test DOCX
-    needs: deploy
+    needs: [validate, deploy]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -215,22 +215,32 @@ jobs:
         with:
           name: validation-results
           path: ${{ runner.temp }}/fkgost-validation
+      - uses: actions/download-artifact@v4
+        if: inputs.release_mode == 'docx-only' && needs.validate.outputs.docx_writer_proof_sha256 != ''
+        with:
+          name: fkgost-docx-writer-compatibility
+          path: ${{ runner.temp }}/writer-proof
       - run: python -m pip install -r requirements-pdf.txt
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - name: Match the admitted manifest and test the public browser flow
         env:
           RELEASE_MODE: ${{ inputs.release_mode }}
+          FKGOST_WRITER_PROOF_SHA: ${{ needs.validate.outputs.docx_writer_proof_sha256 }}
         run: |
           set -euo pipefail
+          proof_args=()
           case "$RELEASE_MODE" in
-            docx-only) name=fkgost-pages-docx-only.json ;;
+            docx-only)
+              name=fkgost-pages-docx-only.json
+              proof_args=(--writer-proof "$RUNNER_TEMP/writer-proof/fkgost-writer-compatibility.json")
+              ;;
             pdf-demo) name=fkgost-pages.json ;;
             *) exit 2 ;;
           esac
           mapfile -t manifests < <(find "$RUNNER_TEMP/fkgost-validation" -name "$name" -type f)
           test "${#manifests[@]}" -eq 1
-          python -m scripts.verify_live_pages "${manifests[0]}" --mode "$RELEASE_MODE" --output "$RUNNER_TEMP/fkgost-public-smoke"
+          python -m scripts.verify_live_pages "${manifests[0]}" --mode "$RELEASE_MODE" --output "$RUNNER_TEMP/fkgost-public-smoke" "${proof_args[@]}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -375,17 +385,23 @@ jobs:
 
   android-qa:
     if: >-
+      (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.repository == 'fktwelve/gost' && github.event.number == 6 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/docx-ba8440d') ||
       (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector') ||
       (github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
       (github.ref == 'refs/heads/review/docx-9098709' || github.ref == 'refs/heads/review/docx-ba8440d') && !github.event.deleted)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
     env:
       VITE_ENABLE_PDF_PREVIEW: '0'
       VITE_ENABLE_PDF_DEMO: '0'
+      FKGOST_NATIVE_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      FKGOST_NATIVE_REVIEW_REF: ${{ github.event_name == 'pull_request' && format('refs/heads/{0}', github.head_ref) || github.ref }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ env.FKGOST_NATIVE_HEAD_SHA }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -397,13 +413,14 @@ jobs:
       - name: Freeze exact DOCX-only candidate
         run: |
           set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$FKGOST_NATIVE_HEAD_SHA"
           python -m pip install -r requirements-pdf.txt
           npm ci
           npm run typecheck
           npm run build
-          case "$GITHUB_EVENT_NAME:$GITHUB_REPOSITORY:$GITHUB_REF" in
-            push:fktwelve/gost:refs/heads/review/docx-ba8440d)
-              read -r pages core < <(python -I - "$GITHUB_REF" <<'PYTHON'
+          case "$GITHUB_EVENT_NAME:$GITHUB_REPOSITORY:$FKGOST_NATIVE_REVIEW_REF" in
+            push:fktwelve/gost:refs/heads/review/docx-ba8440d|pull_request:fktwelve/gost:refs/heads/review/docx-ba8440d)
+              read -r pages core < <(python -I - "$FKGOST_NATIVE_REVIEW_REF" <<'PYTHON'
           import json, re, sys
           from pathlib import Path
           pin = json.loads(Path("gates/browser-review-pin.json").read_text(encoding="utf-8"))
@@ -418,7 +435,7 @@ jobs:
               pages="90987090108f1253bdb6d8b396ecd5f8b3e1338cf7ad607d0cfa0b45766f40c1"
               core="706f48a6160e452926459f1883be575235deabd31d6f57ca8f15e7c7885fa55e"
               ;;
-            pull_request:*)
+            pull_request:*:refs/heads/review/v14-final-vector)
               pages="158743857aacc64a4b83adeb1bdf99b6bef13f3757e10bfcb1e5ea80ee5a7f34"
               core="7c53e91cb7952df24ce9ffd59bb9b799ce7b32c07c51916c718492b12181c26f"
               ;;
@@ -505,8 +522,9 @@ jobs:
 
   safari-xcuitest:
     if: >-
-      github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
-      (github.ref == 'refs/heads/review/safari-xcuitest-9098709' || github.ref == 'refs/heads/review/docx-ba8440d') && !github.event.deleted
+      (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.repository == 'fktwelve/gost' && github.event.number == 6 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/docx-ba8440d') ||
+      (github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
+      (github.ref == 'refs/heads/review/safari-xcuitest-9098709' || github.ref == 'refs/heads/review/docx-ba8440d') && !github.event.deleted)
     name: Safari macOS native picker and download (not release approval)
     runs-on: macos-15-intel
     timeout-minutes: 16
@@ -515,6 +533,7 @@ jobs:
     env:
       VITE_ENABLE_PDF_PREVIEW: '0'
       VITE_ENABLE_PDF_DEMO: '0'
+      FKGOST_NATIVE_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
     steps:
       - name: Require stock GitHub-hosted Intel Mac with XCTest already available
         run: |
@@ -525,7 +544,7 @@ jobs:
           xcodebuild -version
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ env.FKGOST_NATIVE_HEAD_SHA }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -535,7 +554,7 @@ jobs:
           python-version: '3.12'
       - name: Build and freeze the DOCX-only candidate
         run: |
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD)" = "$FKGOST_NATIVE_HEAD_SHA"
           python -m pip install -r requirements-pdf.txt
           npm ci
           npm run build

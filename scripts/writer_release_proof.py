@@ -147,7 +147,7 @@ def collect(actual, root):
 
 
 def check_handoff(proof_path, expected_sha, evidence, readiness):
-    """Check validate-job immutable output in deploy; never launch a renderer."""
+    """Return the exact checked validate-job receipt; never launch a renderer."""
     policies = (evidence.get("docx_compatibility"), readiness.get("docx_compatibility"))
     if policies == (None, None) and not any("docx_compatibility" in data for data in (evidence, readiness)):
         if expected_sha or proof_path.exists() or proof_path.is_symlink():
@@ -165,8 +165,10 @@ def check_handoff(proof_path, expected_sha, evidence, readiness):
         raise ValueError("Writer proof changed after validation")
     hashes = ("pages_sha256", "core_sha256")
     identity = {key: evidence.get(key) for key in hashes}
-    if any(readiness.get(key) != identity[key] for key in hashes) or not valid_proof(json.loads(data), identity):
+    proof = json.loads(data)
+    if any(readiness.get(key) != identity[key] for key in hashes) or not valid_proof(proof, identity):
         raise ValueError("Writer handoff does not prove this candidate")
+    return proof
 
 
 def main():
