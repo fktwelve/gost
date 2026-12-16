@@ -576,3 +576,64 @@ jobs:
             ${{ runner.temp }}/picker-audit/docx-smoke.json
           if-no-files-found: error
           retention-days: 7
+
+  # Temporary PR #6 diagnostics. Not used by validate, deploy, or verification.
+  writer_diagnostics:
+    name: Optional Writer PDF diagnostics
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+      github.repository == 'fktwelve/gost' &&
+      github.event.number == 6 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'review/docx-ba8440d' &&
+      github.event.after == github.event.pull_request.head.sha
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify the exact review revision
+        env:
+          REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$REVIEW_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$REVIEW_HEAD_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-pdf.txt
+      - name: Install the same stock Writer and font as validation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-liberation
+          soffice --version
+          dpkg-query -W libreoffice-writer fonts-liberation
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit firefox
+      # This job's dist is loopback-only, and is not recorded or uploaded.
+      - name: Run existing Writer assertions against synthetic inputs
+        env:
+          VITE_ENABLE_PDF_DEMO: '1'
+          VITE_ENABLE_PDF_PREVIEW: '0'
+          VITE_FKGOST_WRITER_QA: '1'
+          FKGOST_WRITER_DIAGNOSTICS: '1'
+        run: |
+          npm run build
+          npx playwright test tests/browser-writer-multipage.spec.js --workers=1 --reporter=line --output "$RUNNER_TEMP/writer-diagnostics"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: writer-diagnostics-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/writer-diagnostics/**/synthetic-writer-normal.pdf
+            ${{ runner.temp }}/writer-diagnostics/**/writer-diagnostics.json
+          if-no-files-found: ignore
+          retention-days: 1

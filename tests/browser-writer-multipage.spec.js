@@ -1,16 +1,23 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const enabled=process.env.VITE_ENABLE_PDF_DEMO==='1';
+const diagnostics=process.env.FKGOST_WRITER_DIAGNOSTICS==='1';
 test('classic Writer continuation requires one global table and all visibly proven cells',async ({page,baseURL},info)=>{
   test.skip(!enabled,'Only the opt-in PDF demo build');
   // Writer is a test dependency, never a service used by the browser app.
   test.setTimeout(300_000);
   const dir=mkdtempSync(join(tmpdir(),'fkgost-writer-regression-'));
-  const allDownloads=[],external=[],errors=[];
+  const allDownloads=[],external=[],errors=[],writerDiagnostics=[];
+  let phase='fixture';
+  if(diagnostics)page.on('console',message=>{
+    const text=message.text();
+    if(message.type()==='warning' && text.startsWith('WRITER_MULTI_HOLD '))
+      writerDiagnostics.push({phase,text});
+  });
   page.on('download',d=>allDownloads.push(d.suggestedFilename()));
   page.on('pageerror',e=>errors.push(String(e)));
   await page.context().route('**/*',r=>{
@@ -24,11 +31,13 @@ test('classic Writer continuation requires one global table and all visibly prov
     execFileSync('python3',['-B','tests/writer_multipage_fixture.py',dir],{timeout:95_000});
     await page.goto('/gost/#pdf-demo');
     for(const n of ['two','missing']){
+      phase=n;
       await input.setInputFiles(join(dir,n+'.pdf'));
       await expect(status,n).toContainText(/Страница [1-9]: сложная структура PDF/,{timeout:60_000});
       await expect(page.getByRole('button',{name:'Оформить документ'})).toHaveCount(0);await expect(download).toHaveCount(0);
       expect(allDownloads).toEqual([]);
     }
+    phase='normal';
     await input.setInputFiles(join(dir,'normal.pdf'));
     await expect(status).toContainText(/PDF: 2 стр.;.*таблиц: 1/,{timeout:60_000});
     await expect(download).toBeVisible({timeout:180_000});
@@ -61,5 +70,18 @@ test('classic Writer continuation requires one global table and all visibly prov
     ].join('\n'),join(dir,'normal.docx'),saved]);
     expect(allDownloads).toHaveLength(1);
     expect(external).toEqual([]);expect(errors).toEqual([]);
+  }catch(error){
+    if(diagnostics){
+      try{
+        // Only this test's synthesized input may be copied, never a user upload.
+        const fixture=join(dir,'normal.pdf');
+        if(existsSync(fixture))
+          copyFileSync(fixture,info.outputPath('synthetic-writer-normal.pdf'));
+        writeFileSync(info.outputPath('writer-diagnostics.json'),JSON.stringify({
+          project:info.project.name,phase,writerDiagnostics,
+        },null,2));
+      }catch{} // Keep the original assertion/error even if diagnostics cannot be saved.
+    }
+    throw error;
   }finally{rmSync(dir,{recursive:true,force:true});}
 });
