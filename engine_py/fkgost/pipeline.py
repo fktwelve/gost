@@ -157,7 +157,7 @@ def format_docx(source, profile, options=None, recognition=None, package=None, *
         if change:
             node, start, end = change
             expected[node] = expected[node][:start] + options["title_year"] + expected[node][end:]
-    pagination(package, ids, cover)
+    pagination(package, ids, cover, profile)
     require_text(paragraphs, expected)
     rebuilt_toc = False
     if options.get("toc", True):

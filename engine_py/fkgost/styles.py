@@ -52,7 +52,7 @@ def style_specs(profile):
         "FKFigureCaption": ParagraphStyle("Подпись рисунка", "center"),
         "FKEquation": ParagraphStyle("Формула", "left"),
         "FKEquationExplanation": ParagraphStyle("Пояснение к формуле", "both"),
-        "FKBibliography": ParagraphStyle("Список литературы", "both", indent, line=360),
+        "FKBibliography": ParagraphStyle("Список литературы", "left", indent, line=360),
         "FKAppendix": ParagraphStyle("Приложение", "center", line=heading_line, bold=True, outline=0, keep_next=True, new_page=True),
         "FKPage": ParagraphStyle("Номер страницы", "center"),
         "FKBlank": ParagraphStyle("Пустой абзац", "left"),
@@ -445,7 +445,13 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
                 if value(lvl,"ilvl") != level: continue
                 pp = ensure(lvl,"pPr"); remove(pp,"ind","tabs")
                 ensure(pp,"ind",{"left":0,"right":0,"firstLine":profile["first_line_twips"]})
-                ensure(lvl,"suff",{"val":"space"})
+                suffix = ensure(lvl,"suff",{"val":"space"})
+                # Older exports appended this after rPr, which invalidates
+                # CT_Lvl in Word. Reposition that same marker, not the list.
+                later = {'lvlText','lvlPicBulletId','legacy','lvlJc','pPr','rPr'}
+                siblings = children(lvl, W)
+                if any(c.localName in later for c in siblings[:siblings.index(suffix)]):
+                    insert(lvl, suffix)
         save(package,path,dom)
     save(package, package.main, package.document)
     return ids

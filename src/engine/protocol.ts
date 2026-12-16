@@ -37,9 +37,18 @@ export type FormatOptions = {
   bibliography?: boolean;
   toc?: boolean;
   toc_depth?: number;
+  offer_table_title_edits?: boolean;
+  table_title_edits?: { digest: string; titles: Record<string, string> };
+};
+
+export type PendingTableTitles = {
+  digest: string;
+  slots: { id: number; number: string; preview: string }[];
 };
 
 export type ExportInfo = {
+  pending_table_titles?: PendingTableTitles | null;
+  table_titles_written?: number;
   audit: { status: 'PASS'; verified: string[]; word_layout: 'UNVERIFIED' };
   warnings: string[];
   field_update_state: 'pending_word' | 'estimated';

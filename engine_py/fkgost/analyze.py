@@ -32,7 +32,7 @@ def paragraph_style(node):
 
 
 # Whole-paragraph labels only; never substring replacements in body text.
-BIBLIO_HEADINGS = {"список литературы", "список используемой литературы", "список использованной литературы", "список источников", "список использованных источников", "список используемых источников", "библиографический список", "список использованных источников и литературы", "список источников и литературы"}
+BIBLIO_HEADINGS = {"нормативные источники", "список литературы", "список используемой литературы", "список использованной литературы", "список источников", "список использованных источников", "список используемых источников", "библиографический список", "список использованных источников и литературы", "список источников и литературы"}
 
 def bibliography_heading(label):
     label = " ".join(label.casefold().strip().split()).rstrip(".:")
@@ -142,6 +142,12 @@ def directly_bold_heading(node, content, require_center=True):
     return True
 
 
+def figure_prose(s):
+    """A leading reference plus a finite verb is not a caption, even beside a picture."""
+    return re.match(r'^\s*рис(?:унок|\.)\s*№?\s*(?:[а-яёa-z]\.)?\d+(?:[.-]\d+)*\s+'
+                    r'(?:показывает|иллюстрирует|отражает|демонстрирует|содержит)\b', s, re.I)
+
+
 def classify(node, roles):
     if node.namespaceURI != W:
         return "unknown", None, 1
@@ -182,7 +188,7 @@ def classify(node, roles):
     if re.fullmatch(r"приложение(?:\s+[а-яa-z0-9]+)?", normalized):
         return "appendix", 1, 1
     normalized = re.sub(r'^\d{1,3}[.)]\s+(?=(?:список|библиографический список)\b)', '', normalized)
-    if bibliography_heading(normalized):
+    if bibliography_heading(normalized) or normalized == "общий вывод":
         return "unnumbered_heading", 1, 1
     if normalized in {"введение", "заключение", "вывод", "выводы"}:
         # A previous pass moves a confirmed textual section prefix into a
@@ -197,6 +203,8 @@ def classify(node, roles):
         if num_id.isdecimal() and int(num_id)>0 and role_level is not None:
             return "heading", role_level, 1
         return "unnumbered_heading", 1, 1
+    if figure_prose(value):
+        return "paragraph", None, 1
     if re.match(r"^(?:\d+\.\s+)?(таблица|рисунок)\s+(?:[ivxlcdm]+[-–.]|[а-яa-z]\.)?\d+\b", normalized):
         return "caption", None, 0.9
     props = first(node, W, "pPr")
@@ -204,6 +212,9 @@ def classify(node, roles):
     explicit = re.match(r"^\s*(\d{1,3}(?:\.\d{1,3})*)\.?\s+(?=\S)",value)
     outline_value=direct_level.getAttributeNS(W,"val") if direct_level is not None else ""
     heading_outline=outline_value.isdecimal() and 0 <= int(outline_value) < 9
+    if (re.match(r"^кейс\s+\d{1,3}\.\s+\S", normalized)
+            and (roles.get(style) == 1 or style.casefold() == "heading1" or outline_value == "0")):
+        return "unnumbered_heading", 1, 1
     if explicit and (style in roles or heading_outline or re.fullmatch(r"Heading[1-9]",style,re.I)):
         return "heading", min(9,explicit.group(1).count(".")+1),1
     if direct_level is not None:

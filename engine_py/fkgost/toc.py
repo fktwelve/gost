@@ -1,6 +1,6 @@
 """Native Word TOC with a navigable initial cache and honest pagination."""
 import re
-from .analyze import named_roles, paragraph_style, text, protected_front, contents_heading
+from .analyze import figure_prose, named_roles, paragraph_style, text, protected_front, contents_heading
 from .fields import field_runs, has_field, text_run, field_instructions
 from .opc import W, M, REL, children, first
 from .styles import assign
@@ -456,7 +456,7 @@ def compact_layout_gaps(package):
         prior_heading = value(first(prior_props, W, "outlineLvl")) in {str(k) for k in range(9)}
         next_break = first(next_props, W, "pageBreakBefore")
         new_page = next_break is not None and value(next_break) not in {"0", "false", "off"}
-        next_caption = following is not None and re.match(r"^\s*Рисунок\s+", text(following), re.I)
+        next_caption = following is not None and not figure_prose(text(following)) and re.match(r"^\s*Рисунок\s+", text(following), re.I)
         picture = prior is not None and prior.getElementsByTagNameNS(W, "drawing")
         table_caption = prior is not None and re.match(r"^\s*Таблица\s+", text(prior), re.I)
         remove_all = (prior_heading or new_page or (picture and next_caption) or
@@ -469,20 +469,342 @@ def compact_layout_gaps(package):
 
 def normalize_toc_runs(package, ids, width=None):
     """Upright text and a shared absolute right tab on all TOC levels."""
-    styles = {ids[f"TOC{level}"] for level in range(1, 4)}
+    styles = {ids[f"TOC{level}"]: level for level in range(1, 4)}
     for p in package.document.getElementsByTagNameNS(W, "p"):
-        if paragraph_style(p) not in styles:
+        style = paragraph_style(p)
+        level = styles.get(style)
+        if level is None:
             continue
+        pp = ensure(p, "pPr")
+        ensure(pp, "jc", {"val": "left"})
+        for old in list(children(pp, W, "ind")):
+            pp.removeChild(old)
+        ensure(pp, "ind", {"left": 0 if level == 1 else 709, "right": 0, "firstLine": 0})
         if width is not None:
             # OOXML tab positions are relative to the page text margin, not
             # to the paragraph's left indent. Never subtract the level indent.
-            pp = ensure(p, "pPr")
             remove(pp, "tabs")
             ensure(pp, "tabs").appendChild(element(pp, "tab", {"val": "right", "pos": width, "leader": "dot"}))
-            ensure(pp, "ind", {"right": 0, "firstLine": 0})
         for props in [ensure(ensure(p, "pPr"), "rPr")] + [ensure(r, "rPr") for r in p.getElementsByTagNameNS(W, "r")]:
             ensure(props, "i", {"val": 0})
             ensure(props, "iCs", {"val": 0})
             ensure(props, "b", {"val": 0})
             ensure(props, "bCs", {"val": 0})
             ensure(props, "u", {"val": "none"})
+
+
+def _two_decimal_sequences(package, groups):
+    """Only plain 1., 2., ... counters, unique to the TOC and the headings."""
+    from .word import rel_part
+    part = rel_part(package, "numbering")
+    if not part:
+        return False
+    root = package.dom(part).documentElement
+    for series in groups:
+        if not series:
+            return False
+        ids = {value(first(n, W, "numId")) for n in series}
+        if len(ids) != 1 or any(value(first(n, W, "ilvl")) != "0" or len(children(n)) != 2 for n in series):
+            return False
+        ident = ids.pop()
+        if (not re.fullmatch(r"[1-9][0-9]*", ident) or
+                set(series) != {n for n in package.document.getElementsByTagNameNS(W, "numPr")
+                                if value(first(n, W, "numId")) == ident
+                                and not re.fullmatch(r"[1-8]", value(first(n, W, "ilvl")))}):
+            return False
+        nums = [n for n in children(root, W, "num") if value(n, "numId") == ident]
+        if len(nums) != 1 or len(children(nums[0])) != 1:
+            return False
+        abstract = value(first(nums[0], W, "abstractNumId"))
+        defs = [n for n in children(root, W, "abstractNum") if value(n, "abstractNumId") == abstract]
+        if len(defs) != 1:
+            return False
+        levels = [n for n in children(defs[0], W, "lvl") if value(n, "ilvl") == "0"]
+        if len(levels) != 1 or any(value(first(levels[0], W, k)) != v for k, v in
+                                    (("start", "1"), ("numFmt", "decimal"), ("lvlText", "%1."))):
+            return False
+    return True
+
+
+def revive_linked_static_toc(package, body, depth):
+    """Restore a fieldless TOC gallery with exact internal heading links.
+
+    Some exporters wrap one logical heading into two paragraphs twice:
+    once in the static TOC and once at its actual bookmark. A shared anchor
+    alone is insufficient: each fragment must match its corresponding body
+    paragraph. Check every row before touching the document.
+    """
+    from .analyze import visible_text, classify
+    blocks = children(body)
+    galleries = [n for n in blocks if n.localName == "sdt" and
+                 value(first(first(first(n, W, "sdtPr"), W, "docPartObj"), W, "docPartGallery")) == "Table of Contents"]
+    if len(galleries) != 1 or has_field(package.document, "TOC"):
+        return False
+    gallery = galleries[0]
+    pos = blocks.index(gallery)
+    if not pos or not safe_toc_header(blocks[pos-1]) or gallery in protected_front(body):
+        return False
+
+    def plain(n, permitted):
+        return n is not None and all(c.namespaceURI == W and c.localName in permitted for c in children(n))
+
+    def number(n):
+        return first(first(n, W, "pPr"), W, "numPr")
+
+    props = first(gallery, W, "sdtPr")
+    content = first(gallery, W, "sdtContent")
+    if (not plain(gallery, {"sdtPr", "sdtEndPr", "sdtContent"}) or len(children(gallery, W, "sdtContent")) != 1
+            or not plain(props, {"docPartObj", "id"}) or not plain(content, {"p"})
+            or not 2 <= len(children(content)) <= 200):
+        return False
+    anchors = {}
+    markers = package.document.getElementsByTagNameNS(W, "bookmarkStart")
+    for marker in markers:
+        anchors.setdefault(value(marker, "name"), []).append(marker.parentNode)
+    locations = {n: i for i, n in enumerate(blocks)}
+    groups = []
+    for row in children(content):
+        links = children(row, W, "hyperlink")
+        if (not plain(row, {"pPr", "hyperlink"}) or len(links) != 1
+                or not re.fullmatch(r"TOC[1-3]", paragraph_style(row))
+                or not plain(first(row, W, "pPr"), {"pStyle", "numPr", "tabs", "spacing", "ind", "jc", "rPr"})
+                or not plain(links[0], {"r"}) or links[0].hasAttributeNS(REL[:-1], "id")
+                or any(not plain(r, {"rPr", "t", "tab"}) for r in children(links[0]))):
+            return False
+        anchor = value(links[0], "anchor")
+        if not anchor or len(anchors.get(anchor, ())) != 1:
+            return False
+        if not groups or groups[-1][0] != anchor:
+            groups.append((anchor, []))
+        groups[-1][1].append((row, visible_text(links[0]).strip()))
+
+    roles = named_roles(package)
+    sequence, headings, plan = [], [], []
+    cursor = pos
+    for anchor, parts in groups:
+        target = anchors[anchor][0]
+        index = locations.get(target, -1)
+        if not 1 <= len(parts) <= 2 or index <= cursor or index + len(parts) > len(blocks):
+            return False
+        last = re.fullmatch(r"(.+?)\t+([1-9][0-9]{0,3})", parts[-1][1])
+        if not last:
+            return False
+        parts[-1] = (parts[-1][0], last[1])
+        for offset, (row, label) in enumerate(parts):
+            node = blocks[index + offset]
+            permitted = {"pPr", "r"} if offset else {"pPr", "r", "bookmarkStart", "bookmarkEnd"}
+            if (node.localName != "p" or paragraph_style(node) != "Heading1"
+                    or not plain(node, permitted) or any(not plain(r, {"rPr", "t"}) for r in children(node, W, "r"))
+                    or not plain(first(node, W, "pPr"), {"pStyle", "numPr", "tabs", "spacing", "ind", "jc", "rPr"})
+                    or not label or " ".join(label.split()) != " ".join(text(node).split())
+                    or re.match(r"\s*\d", label)
+                    or (offset and (number(row) is not None or number(node) is not None))):
+                return False
+        role = classify(target, roles)[0]
+        if number(parts[0][0]) is not None and number(target) is not None and role == "heading":
+            sequence.append(number(parts[0][0]))
+            headings.append(number(target))
+            prefix = f"{len(sequence)}. "
+        elif number(parts[0][0]) is None and number(target) is None and role == "unnumbered_heading":
+            prefix = ""
+        else:
+            return False
+        cursor = index + len(parts) - 1
+        plan.append((target, blocks[cursor] if index < cursor else None, prefix, last[2]))
+    verified = {node for entry in plan for node in entry[:2]}
+    if (len(plan) < 2 or not _two_decimal_sequences(package, (sequence, headings))
+            or any(classify(n, roles)[0] in {"heading", "unnumbered_heading", "appendix"}
+                   and n not in verified for n in blocks[pos+1:])):
+        return False
+
+    # Keep authored bookmarks intact for other links, and use managed
+    # bookmarks for the page cache. Retain the section terminator in place.
+    names = {name.casefold() for name in anchors}
+    index = max([int(value(m, "id")) for m in markers if value(m, "id").isdecimal()] + [-1]) + 1
+    for i, (target, continuation, prefix, page) in enumerate(plan):
+        if continuation is not None:
+            target.appendChild(text_run(target, " "))
+            for run in children(continuation, W, "r"):
+                target.appendChild(run)
+            body.removeChild(continuation)
+        ensure(ensure(target, "pPr"), "outlineLvl", {"val": 0})
+        while f"fk_toc_{index}" in names:
+            index += 1
+        name = f"fk_toc_{index}"
+        before = next((n for n in children(target) if n.localName != "pPr"), None)
+        target.insertBefore(element(target, "bookmarkStart", {"id": index, "name": name}), before)
+        target.appendChild(element(target, "bookmarkEnd", {"id": index}))
+        index += 1
+        row = element(body, "p")
+        body.insertBefore(row, gallery)
+        pp = assign(row, "TOC1", keep_list=False)
+        for key, flag in (("keepNext", 0), ("keepLines", 1), ("pageBreakBefore", 0), ("outlineLvl", 9)):
+            ensure(pp, key, {"val": flag})
+        if not i:
+            outer = field_runs(row, f'TOC \\o "1-{depth}" \\h \\z \\u')
+            for run in outer[:-1]:
+                row.appendChild(run)
+        link = element(row, "hyperlink", {"anchor": name, "history": 1})
+        link.appendChild(text_run(link, prefix + text(target).strip()))
+        row.appendChild(link)
+        row.appendChild(tab_run(row))
+        for run in field_runs(row, f"PAGEREF {name} \\h", page):
+            row.appendChild(run)
+    row.appendChild(outer[-1])
+    body.removeChild(gallery)
+    return True
+
+
+def repair_managed_duplicate_heading_number(package, body):
+    """Repair a legacy self-generated TOC when a literal M.1) became chapter M+1.
+
+    A plain label is not sufficient. Require a complete, ordered managed TOC
+    with one matching link and page field per target, and reconstruct the
+    exact old decimal counter from our own numbering definition first.
+    """
+    from .analyze import visible_text
+    from .references import replace_range, run_segment
+    from .word import rel_part
+
+    nodes = children(body)
+    if not any(re.fullmatch(r'\d{1,3}\.1\) .+', text(n)) for n in nodes
+               if n.localName == "p" and paragraph_style(n) == "Heading1"):
+        return False
+    codes = [x for x in field_instructions(package.document) if re.match(r'^\s*TOC\b', x, re.I)]
+    if len(codes) != 1 or not re.fullmatch(r'\s*TOC\s+\\o\s+"1-[23]"\s+\\h\s+\\z\s+\\u\s*', codes[0]):
+        return False
+    start = next((i for i, n in enumerate(nodes) if n.localName == "p" and has_field(n, "TOC")), -1)
+    cover = find_cover(body)
+    if start <= 0 or (cover is not None and start <= cover[0]) or not safe_toc_header(nodes[start-1]):
+        return False
+    end = start
+    while end < len(nodes) and re.fullmatch(r"TOC[12]", paragraph_style(nodes[end])):
+        end += 1
+    if end == start:
+        return False
+
+    outline = [n for n in nodes[end:] if n.localName == "p" and re.fullmatch(
+        r"Heading[12]|FKUnnumbered|FKAppendix", paragraph_style(n))]
+    if len(outline) != end-start or protected_front(body) & set(outline):
+        return False
+    if any(n.localName == "p" and re.fullmatch(r"Heading[3-9]", paragraph_style(n)) for n in nodes[end:]):
+        return False
+
+    anchors = {}
+    for mark in package.document.getElementsByTagNameNS(W, "bookmarkStart"):
+        anchors.setdefault(value(mark, "name"), []).append(mark)
+    rows, numbered, first_chapter, child_count = [], [], 0, 0
+    suspect = None
+    for row, target in zip(nodes[start:end], outline):
+        link_list = children(row, W, "hyperlink")
+        if (len(link_list) != 1 or len(row.getElementsByTagNameNS(W, "hyperlink")) != 1
+                or row.getElementsByTagNameNS(W, "sectPr") or
+                len(row.getElementsByTagNameNS(W, "fldChar")) != (3 + 2*(row is nodes[start]) + (row is nodes[end-1]))):
+            return False
+        link = link_list[0]
+        anchor = value(link, "anchor")
+        if (not re.fullmatch(r"fk_toc_[0-9]+", anchor) or link.hasAttributeNS(REL[:-1], "id")
+                or len(anchors.get(anchor, ())) != 1 or anchors[anchor][0].parentNode is not target
+                or any(run_segment(r) is None for r in children(link))
+                or not any(re.fullmatch(r'\s*PAGEREF\s+'+anchor+r'\s+\\h\s*', code)
+                           for code in field_instructions(row))):
+            return False
+        level = 0
+        target_props = first(target, W, "pPr")
+        number = first(target_props, W, "numPr")
+        label = visible_text(target).strip()
+        match = re.fullmatch(r"Heading([12])", paragraph_style(target))
+        if match:
+            level = int(match[1])
+            if (value(first(target_props, W, "outlineLvl")) != str(level-1)
+                    or value(first(number, W, "ilvl")) != str(level-1)):
+                return False
+            numbered.append(number)
+            literal = re.fullmatch(r"(\d{1,3})\.1\) (\D.+)", label)
+            if literal:
+                if suspect is not None or level != 1 or not first_chapter or child_count or literal[1] != str(first_chapter):
+                    return False
+                # Preserve the existing bookmark and the title runs. Allow
+                # only direct text with the exact literal prefix at the start.
+                if (text(target) != visible_text(target) or text(target) != label
+                        or any(n.namespaceURI != W or (n.localName not in {"pPr", "bookmarkStart", "bookmarkEnd"}
+                                                       and run_segment(n) is None) for n in children(target))):
+                    return False
+                prefix = literal[0][:-len(literal[2])]
+                suspect = (target, prefix, literal[2])
+            elif re.match(r"\d", label):
+                return False
+            if level == 1:
+                first_chapter += 1
+                child_count = 0
+                expected = f"{first_chapter}. {label}"
+            else:
+                child_count += 1
+                expected = f"{first_chapter}.{child_count}. {label}"
+        else:
+            if value(first(number, W, "numId")) not in {"", "0"}:
+                return False
+            expected = label
+        if paragraph_style(row) != ("TOC2" if level == 2 else "TOC1") or text(link).strip() != expected:
+            return False
+        rows.append((row, link, target, level, label))
+
+    if not suspect or not numbered:
+        return False
+    # Require a following sibling section under the wrongly created chapter.
+    target, prefix, label = suspect
+    changed = outline.index(target)
+    if changed+1 >= len(rows) or rows[changed+1][3] != 2:
+        return False
+    part = rel_part(package, "numbering")
+    if part is None:
+        return False
+    root = package.dom(part).documentElement
+    ids = {value(first(n, W, "numId")) for n in numbered}
+    if len(ids) != 1:
+        return False
+    ident = ids.pop()
+    if set(numbered) != {n for n in package.document.getElementsByTagNameNS(W, "numPr")
+                         if value(first(n, W, "numId")) == ident}:
+        return False
+    series = [n for n in children(root, W, "num") if value(n, "numId") == ident]
+    if len(series) != 1 or len(children(series[0])) != 1:
+        return False
+    abstract = value(first(series[0], W, "abstractNumId"))
+    definitions = [n for n in children(root, W, "abstractNum") if value(n, "abstractNumId") == abstract]
+    if (len(definitions) != 1 or value(first(definitions[0], W, "name")) != "fkgost Headings"
+            or value(first(definitions[0], W, "multiLevelType")) != "multilevel"):
+        return False
+    levels = children(definitions[0], W, "lvl")
+    for i, fmt in ((0, "%1."), (1, "%1.%2.")):
+        level = [n for n in levels if value(n, "ilvl") == str(i)]
+        if len(level) != 1 or first(level[0], W, "lvlRestart") is not None or any(
+                value(first(level[0], W, k)) != v for k, v in
+                (("start", "1"), ("numFmt", "decimal"), ("lvlText", fmt), ("pStyle", f"Heading{i+1}"))):
+            return False
+
+    if not replace_range(target, 0, len(prefix), []):
+        return False
+    props = first(target, W, "pPr")
+    ensure(props, "pStyle", {"val": "Heading2"})
+    ensure(props, "outlineLvl", {"val": 1})
+    ensure(first(props, W, "numPr"), "ilvl", {"val": 1})
+    chapter, subsection = 0, 0
+    for row, link, heading, level, title in rows:
+        if heading is target:
+            level, title = 2, label
+            ensure(first(row, W, "pPr"), "pStyle", {"val": "TOC2"})
+        if level == 1:
+            chapter += 1
+            subsection = 0
+            desired = f"{chapter}. {title}"
+        elif level == 2:
+            subsection += 1
+            desired = f"{chapter}.{subsection}. {title}"
+        else:
+            continue
+        if text(link) != desired:
+            for run in children(link, W, "r"):
+                link.removeChild(run)
+            link.appendChild(text_run(link, desired))
+    return True

@@ -9,7 +9,7 @@ import re
 import unicodedata
 from .opc import W, WP, M, REL, children, first
 from .word import value
-from .analyze import text, paragraph_style
+from .analyze import figure_prose, text, paragraph_style
 from .objects import extent_size, table_cells
 from .font_metrics import REGULAR, BOLD
 
@@ -251,7 +251,7 @@ class Model:
             # A linear OMML expression is not two full lines high; stacked fractions and matrices are.
             stacked=any(p.getElementsByTagNameNS(M,tag) for tag in ('f','m','eqArr','nary','limLow','limUpp'))
             h=max(h,math.ceil(lh*((1.8 if stacked else 1.18) if self.precise_inline else (2 if stacked else 1.30))));kind='math'
-        if re.match(r'^\s*Рисунок\s+\d',s,re.I):kind='figure_caption'
+        if re.match(r'^\s*Рисунок\s+\d',s,re.I) and not figure_prose(s):kind='figure_caption'
         if re.match(r'^\s*(?:Таблица|Продолжение таблицы)\s+\d',s,re.I):kind='table_caption'
         return Block(p,kind,h,forced,keep,lines)
 

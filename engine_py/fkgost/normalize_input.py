@@ -3,7 +3,7 @@ import re
 from .opc import Package,W,WP,C,M,children,first
 from .objects import PIC
 from .analyze import text, visible_text, find_cover, protected_front, paragraph_style, bibliography_heading
-from .word import ensure,element,save,value,remove
+from .word import XMLNS,ensure,element,save,value,remove
 
 def _shared_manual_counter(package, rows, later):
     """Preserve an existing fkgost sequence, never create a number from TOC text.
@@ -73,7 +73,15 @@ def _shared_manual_counter(package, rows, later):
 
 
 
-def normalize(source):
+def _copy_local_namespaces(old, new):
+    # Local declarations (e.g. xmlns:a and xmlns:pic on wp:anchor) apply to
+    # the drawing descendants being moved. minidom does not fix them on save.
+    for attr in old.attributes.values():
+        if attr.namespaceURI == XMLNS:
+            new.setAttributeNS(XMLNS, attr.name, attr.value)
+
+
+def normalize(source, *, toc_depth=3):
     p=Package(source); doc=p.document; body=first(doc.documentElement,W,'body'); changes=[]
     for tag in ("lastRenderedPageBreak", "proofErr"):
         for marker in list(doc.getElementsByTagNameNS(W,tag)):marker.parentNode.removeChild(marker)
@@ -91,13 +99,16 @@ def normalize(source):
         if run.parentNode is not para or any(x.localName not in {'rPr','drawing'} for x in children(run)):continue
         required=('extent','docPr','graphic'); names={x.localName for x in children(a)}
         if not set(required)<=names:continue
-        inline=doc.createElementNS(WP,'wp:inline')
+        inline=doc.createElementNS(WP,(a.prefix + ':' if a.prefix else '') + 'inline')
+        _copy_local_namespaces(a, inline)
         for k in ('distT','distB','distL','distR'):inline.setAttribute(k,'0')
         for x in list(children(a)):
             if x.localName in {'extent','effectExtent','docPr','cNvGraphicFramePr','graphic'}:inline.appendChild(x)
         d.replaceChild(inline,a)
         if text(para).strip():
-            target=element(body,'p');body.insertBefore(target,para.nextSibling);target.appendChild(run)
+            target=doc.createElementNS(W, para.tagName)
+            _copy_local_namespaces(para, target)
+            body.insertBefore(target,para.nextSibling);target.appendChild(run)
         else:
             target=para
             # A floating object's old explicit page break now becomes redundant;
@@ -127,8 +138,12 @@ def normalize(source):
             changes.append('inline_assignment_heading_split')
     # Find the manual contents as a structural region before classifying headings.
     # Blank separators and existing heading styles are common in malformed TOCs.
-    from .toc import manual_toc_region
+    from .toc import manual_toc_region, revive_linked_static_toc, repair_managed_duplicate_heading_number
+    if toc_depth in (2,3) and revive_linked_static_toc(p,body,toc_depth):
+        changes.append("manual_toc_matched_to_headings")
     from .fields import has_field, text_run
+    if toc_depth in (2,3) and repair_managed_duplicate_heading_number(p,body):
+        changes.append("managed_toc_numbering_repaired")
     pending_bibliography=None
     region=manual_toc_region(body)
     if region and not has_field(doc,'TOC'):

@@ -6,15 +6,15 @@ from . import pipeline
 from .opc import Package,PackageError,W,M,WP,C,REL,children,first,xml_job
 from .word import ensure,save,value,remove,element
 from .fields import has_field,text_run
-from .analyze import text,protected_front,find_cover,paragraph_style
+from .analyze import figure_prose,text,protected_front,find_cover,paragraph_style
 from .normalize_input import normalize
 from .page_model import Model,apply_image_plan
 from .integrity import validate,table_semantics
 from .continuations import add_continuations
 
 
-def _prepare(source, original=None):
-    normalized, warnings = normalize(source)
+def _prepare(source, original=None, *, toc_depth=3):
+    normalized, warnings = normalize(source, toc_depth=toc_depth)
     original, out = original or Package(source), Package(normalized)
     for ns,tag in [(W,'drawing'),(W,'object'),(M,'oMath'),(C,'chart')]:
         if len(original.document.getElementsByTagNameNS(ns,tag)) != len(out.document.getElementsByTagNameNS(ns,tag)):
@@ -170,7 +170,7 @@ def _final_object_gaps(pkg, profile, options):
     body=first(pkg.document.documentElement,W,'body');front=protected_front(body)
     for n in list(children(body)):
         if n in front:continue
-        if not ((n.localName=='tbl' and options.get('tables',True) and value(first(first(n,W,'tblPr'),W,'tblCaption'))!='Формула fkgost') or (n.localName=='p' and options.get('drawings',True) and re.match(r'^\s*Рисунок\s+(?:[А-ЯA-Z]\.)?\d+\b',text(n),re.I))):continue
+        if not ((n.localName=='tbl' and options.get('tables',True) and value(first(first(n,W,'tblPr'),W,'tblCaption'))!='Формула fkgost') or (n.localName=='p' and options.get('drawings',True) and not figure_prose(text(n)) and re.match(r'^\s*Рисунок\s+(?:[А-ЯA-Z]\.)?\d+\b',text(n),re.I))):continue
         following=n.nextSibling
         while following is not None and following.nodeType!=following.ELEMENT_NODE:following=following.nextSibling
         if following is not None and empty(following):
@@ -412,7 +412,8 @@ def format_docx(source,profile,options=None):
         raise PackageError('Документ изменился. Повторите анализ.')
     from .analyze import analyze_package
     raw=Package(source);raw_map=analyze_package(raw)
-    normalized,warnings=_prepare(source,raw)
+    normalized,warnings=_prepare(source,raw,toc_depth=(options.get("toc_depth",profile["toc_depth"])
+                                                       if options.get("toc",True) else None))
     options.pop('source_digest',None)
     # Generate contents for recognizable reports even if the source lacks it.
     # Preserve genuinely unstructured notes; explicit toc=False remains respected.
@@ -435,7 +436,17 @@ def format_docx(source,profile,options=None):
     # Freeze recognition before style application. Report raw and normalized
     # maps separately; overrides use the normalized IDs shown by analyze().
     from .analyze import analyze_package
-    prepared=Package(normalized);recognition=analyze_package(prepared)
+    prepared=Package(normalized)
+    from .cover_contract import recover_cover_city
+    if recover_cover_city(prepared):
+        normalized=prepared.write()
+        warnings.append('legacy_title_city_recovered')
+    if options.get('web_narrow_landscape') and options.get('tables',True):
+        from .section_flow import prefer_portrait_for_narrow_insert
+        if prefer_portrait_for_narrow_insert(prepared,profile):
+            normalized=prepared.write()
+            warnings.append('narrow_landscape_to_portrait')
+    recognition=analyze_package(prepared)
     recognition['source_digest']=hashlib.sha256(normalized).hexdigest()
     options.setdefault('round_table_values',False)
     result=pipeline.format_docx(normalized,profile,options,recognition=recognition,package=prepared,defer_figure_pairs=True)
@@ -443,12 +454,16 @@ def format_docx(source,profile,options=None):
     from .strict import visual_contract
     visual_contract(pkg,profile)
     from .cover_contract import normalize_cover,isolate_contents
-    normalize_cover(pkg,profile,missing_placeholders=options.get("legacy_title_placeholders",False))
+    normalize_cover(pkg,profile,missing_placeholders=options.get("legacy_title_placeholders",False),
+                    web_title=options.get("web_title_contract",False))
     isolate_contents(pkg,profile)
     from .cover_contract import enforce_title_sizes
     enforce_title_sizes(pkg,profile)
     _place_cover_city(pkg,profile)
     _fit_protected_cover(pkg,profile)
+    if options.get('web_chapter_flow'):
+        from .chapter_flow import enforce_chapter_flow
+        enforce_chapter_flow(pkg, profile)
     # Suppress only unmistakable draft-only headers; retain unrelated header contents.
     for sect in pkg.document.getElementsByTagNameNS(W,'sectPr'):
         for ref in list(children(sect,W,'headerReference')):
@@ -480,6 +495,8 @@ def format_docx(source,profile,options=None):
         from .objects import fit_captioned_pairs
         fit_captioned_pairs(pkg,profile)
     guarded_sections=_protect_long_table_sections(pkg,profile) if options.get('tables',True) else 0
+    if options.get('web_chapter_flow'):
+        enforce_chapter_flow(pkg, profile)
     # Recompute after changing geometry and after adding cached page digits.
     for _ in range(3):
         plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)

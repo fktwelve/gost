@@ -2,13 +2,18 @@
 import re
 import math
 
-from .analyze import protected_front, text
+from .analyze import figure_prose, protected_front, text
 from .opc import A, C, REL, W, WP, children, first
 from .styles import assign, formatting
 from .word import attr, element, ensure, remove, save, value
 
 PIC = "http://schemas.openxmlformats.org/drawingml/2006/picture"
 NUMBER = re.compile(r"^[−+–-]?\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)(?:\s*[%°]|\s*[eе][−+–-]?\d+)?$")
+
+
+def starts_figure_caption(node):
+    s = text(node)
+    return re.match(r"^\s*Рисунок\s+", s, re.I) and not figure_prose(s)
 
 
 def positive(raw):
@@ -100,7 +105,7 @@ def table_cells(table, column_count):
             raise ValueError("table_grid")
 
 
-def trim_invisible_right_grid(table):
+def trim_invisible_right_grid(table, *, proven=False):
     """Discard only a common right-side phantom grid: omitted cells or empty
     explicitly borderless padding cells, never content, merges or objects."""
     grid = first(table, W, "tblGrid")
@@ -108,6 +113,18 @@ def trim_invisible_right_grid(table):
     rows = children(table, W, "tr")
     if not cols or not rows:
         return False
+    if proven:
+        # Only Word's physically omitted, common trailing grid may be
+        # recovered. Keep floating, nested, bidi and revision-bearing tables.
+        props = first(table, W, "tblPr")
+        if (len(rows) != len(table.getElementsByTagNameNS(W, "tr"))
+                or any(first(props, W, k) is not None
+                       for k in ("tblpPr", "bidiVisual", "tblPrChange"))
+                or any(table.getElementsByTagNameNS(W, k)
+                       for k in ("tblGridChange", "trPrChange", "tcPrChange", "cellIns",
+                                 "cellDel", "cellMerge"))
+                or any(first(first(r, W, "trPr"), W, "gridBefore") is not None for r in rows)):
+            return False
     try:
         cells = list(table_cells(table, len(cols)))
     except ValueError:
@@ -119,6 +136,19 @@ def trim_invisible_right_grid(table):
             return False
         if text(cell).strip() or any(first(pr, W, k) is not None for k in ("vMerge", "hMerge", "gridSpan")):
             return False
+        if proven:
+            if any(k.localName not in {"tcW", "tcBorders", "shd", "noWrap", "vAlign", "hideMark"}
+                   or k.namespaceURI != W for k in children(pr)):
+                return False
+            if (any(k.localName not in {"top", "bottom", "left", "right"}
+                    or k.namespaceURI != W for k in children(borders))
+                    or len(children(borders)) != 4):
+                return False
+            shade = first(pr, W, "shd")
+            if shade is not None and (value(shade) not in ("clear", "nil")
+                    or value(shade, "fill").lower() not in ("", "auto")
+                    or value(shade, "themeFill")):
+                return False
         return all(n.namespaceURI == W and n.localName in {"p", "pPr", "r", "rPr", "t", "rFonts", "lang", "sz", "szCs", "b", "bCs", "i", "iCs", "color", "spacing", "jc", "ind", "pStyle", "proofErr", "noProof"} for n in cell.getElementsByTagName("*") if not _in_cell_properties(n, cell))
     active = []
     for row in rows:
@@ -132,7 +162,9 @@ def trim_invisible_right_grid(table):
     end = active[0]
     if any(a < end < b or (a >= end and not invisible(c)) for _,c,a,b in cells):
         return False
-    if not any(cell_shift(first(r,W,"trPr"), "gridAfter") for r in rows):
+    tail = len(cols) - end
+    omitted = [cell_shift(first(r,W,"trPr"), "gridAfter") for r in rows]
+    if not any(omitted) or (proven and (tail not in omitted or any(x not in (0,tail) for x in omitted))):
         return False
     for _, c, a, _ in cells:
         if a >= end:
@@ -156,8 +188,7 @@ def _in_cell_properties(node, cell):
 
 def format_table(table, width, ids, profile=None, *, list_styles=()):
     profile = profile or {"font_half_points": 28}
-    if not profile.get("preserve_table_grid", False):
-        trim_invisible_right_grid(table)
+    trim_invisible_right_grid(table, proven=profile.get("preserve_table_grid", False))
     grid = first(table, W, "tblGrid")
     columns = children(grid, W, "gridCol") if grid else []
     widths = [positive(value(column, "w")) for column in columns]
@@ -229,9 +260,15 @@ def format_table(table, width, ids, profile=None, *, list_styles=()):
     existing_header = first(explicit, W, "tblHeader") if explicit is not None else None
     if (existing_header is None and len(top_cells) > 1 and has_body_number
             and all(text(cell).strip() and not NUMBER.fullmatch(text(cell).strip()) for cell in top_cells)):
-        ensure(ensure(first_row, "trPr"), "tblHeader", {"val": 1})
+        ensure(ensure(first_row, "trPr"), "tblHeader", {"val": "on"})
     for row in children(table, W, "tr"):
-        ensure(ensure(row, "trPr"), "cantSplit", {"val": "on"})
+        row_props = ensure(row, "trPr")
+        ensure(row_props, "cantSplit", {"val": "on"})
+        # Some earlier DOCX exports used numeric on/off for this property;
+        # use its Word schema enumeration without changing the flag.
+        row_header = first(row_props, W, "tblHeader")
+        if value(row_header) in {"0", "1"}:
+            ensure(row_props, "tblHeader", {"val": "on" if value(row_header) == "1" else "off"})
         # Content normally sets the row height. For vertical text Writer can
         # collapse the whole row. Retain only a bounded explicit minimum.
         props = first(row, W, "trPr")
@@ -397,7 +434,7 @@ def apply_objects(package, profile, ids, enabled=None, *, managed_figures=()):
                 continue
             prior = next((p for p in reversed(blocks[:index]) if text(p).strip() or p.getElementsByTagNameNS(W, "drawing") or p.localName != "p"), None)
             following = next((p for p in blocks[index+1:] if text(p).strip() or p.getElementsByTagNameNS(W, "drawing") or p.localName != "p"), None)
-            caption = following is not None and re.match(r"^\s*Рисунок\s+", text(following), re.I)
+            caption = following is not None and starts_figure_caption(following)
             heading = prior is not None and prior.localName == "p" and value(first(first(prior, W, "pPr"), W, "outlineLvl")) in {str(n) for n in range(9)}
             # Keep safety room for line baseline, paragraph marks and differences in font metrics.
             reserve = 1150
@@ -422,6 +459,12 @@ def apply_objects(package, profile, ids, enabled=None, *, managed_figures=()):
                 emu = profile["object_width_emu"] if width == profile["object_width_twips"] else width * 635
                 if inline is None or not format_drawing(package, inline, emu, max_height, allow_picture_enlarge=block not in managed_figures):
                     package.warnings.append("unsupported_drawing_preserved")
+                elif (inline.localName == "inline" and len(drawings) == 1 and not text(block).strip()
+                      and inline.getElementsByTagNameNS(PIC, "pic")
+                      and first(inline, WP, "extent").getAttribute("cx") == str(emu)):
+                    # Writer defaults omitted side distances to 9 pt, shifting a full-width picture.
+                    inline.setAttribute("distL", "0")
+                    inline.setAttribute("distR", "0")
     save(package, package.main, package.document)
 
 
@@ -461,7 +504,7 @@ def fit_captioned_pairs(package, profile):
         j = i + 1
         while j < len(blocks) and compact_blank(blocks[j]):
             j += 1
-        if j >= len(blocks) or not re.match(r"^\s*Рисунок\s+", text(blocks[j]), re.I) or not no_break(blocks[j]):
+        if j >= len(blocks) or not starts_figure_caption(blocks[j]) or not no_break(blocks[j]):
             return None
         return inline, extent, j
 
@@ -518,7 +561,7 @@ def object_spacing(package, ids, enabled):
             continue
         label = text(node)
         caption = re.match(r"^\s*(?:\d+\.\s+)?(Таблица|Рисунок)\s+" + LITERAL_ID + r"\b", label, re.I)
-        if caption:
+        if caption and not figure_prose(label):
             table = caption.group(1).lower() == "таблица"
             if ("tables" if table else "drawings") not in enabled:
                 continue
@@ -529,7 +572,7 @@ def object_spacing(package, ids, enabled):
                 continue
             following = blocks[index + 1:index + 3]
             attached = next((candidate for candidate in following if
-                             re.match(r"^\s*Рисунок\s+", text(candidate), re.I)), None)
+                             starts_figure_caption(candidate)), None)
             if attached is not None and len(following) > 1 and following[1] is attached:
                 blank = following[0]
                 if (blank.localName == "p" and not text(blank).strip()
@@ -657,7 +700,7 @@ def add_missing_chart_captions(package, ids, plan, renumber=True):
     labels = set()
     for p in children(body, W, 'p'):
         m = CAPTION.match(text(p))
-        if m and m[1].casefold() == 'рисунок':
+        if m and m[1].casefold() == 'рисунок' and not figure_prose(text(p)):
             labels.add(m[2].upper())
     existing = [t for t in targets if t.kind == 'figure']
     safe = (renumber and 'figure' not in blocked and len(existing) == len(labels)
@@ -673,7 +716,7 @@ def add_missing_chart_captions(package, ids, plan, renumber=True):
             x = x.nextSibling if direction == 1 else x.previousSibling
         return x
     def figure_caption(n):
-        return n is not None and n.localName == 'p' and bool(re.match(r'^\s*(?:рисунок|рис\.)\s*(?:№\s*)?\d',text(n),re.I))
+        return n is not None and n.localName == 'p' and not figure_prose(text(n)) and bool(re.match(r'^\s*(?:рисунок|рис\.)\s*(?:№\s*)?\d',text(n),re.I))
     for p in list(children(body,W,'p')):
         if p in front or text(p).strip():
             continue

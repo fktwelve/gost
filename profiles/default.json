@@ -13,6 +13,7 @@
     "bottom": 1134
   },
   "first_line_twips": 709,
+  "simple_footer_twips": 283,
   "object_width_twips": 9638,
   "object_width_emu": 6120000,
   "toc_depth": 3,

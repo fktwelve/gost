@@ -1,21 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { ChangeEvent, FormEvent } from 'react';
 import { DocumentWorker } from '../engine/client';
-import type { Analysis, ExportInfo, FormatOptions, Reply } from '../engine/protocol';
-import { bibliographicLabels, bibliographyFields, settings, sources, warningText } from './options';
+import type { ExportInfo, Reply } from '../engine/protocol';
+import { warningText } from './options';
 
-type Phase = 'pdf' | 'runtime' | 'analyze' | 'format' | 'paginate' | null;
+type Phase = 'pdf' | 'runtime' | 'analyze' | 'format' | null;
 type Result = {
   url: string;
   name: string;
   info: ExportInfo;
   metrics: { processingMs: number; wasmBytes: number };
 };
-type Setting = typeof settings[number][0];
-
 const labels = {
   pdf: 'Восстанавливаем структуру PDF…',
-  paginate: 'Word проверяет содержание, фотографии и переносы таблиц…',
   runtime: 'Загружаем локальный обработчик…',
   analyze: 'Читаем структуру документа…',
   format: 'Оформляем документ и проверяем целостность…',
@@ -58,11 +54,39 @@ function PagePreview() {
   </div>;
 }
 
-function Warnings({ warnings }: { warnings: string[] }) {
-  if (!warnings.length) return null;
-  return <ul className="warnings">
-    {warnings.map(code => <li key={code}>{warningText(code)}</li>)}
-  </ul>;
+const changeCodes = new Set([
+  'blank_title_template_added', 'floating_object_to_inline', 'manual_toc_matched_to_headings',
+  'legacy_title_city_recovered', 'managed_toc_numbering_repaired',
+  'caption_moved_above_table', 'inline_assignment_heading_split', 'ministry_two_lines', 'narrow_landscape_to_portrait',
+  'bibliography_heading_canonicalized', 'bibliography_heading_prefix_removed',
+  'caption_canonicalized', 'equation_label_canonicalized', 'heading_case_normalized',
+  'heading_canonicalized', 'redundant_page_break_removed', 'object_break_removed',
+]);
+
+function ResultDetails({ notices }: { notices: string[] }) {
+  const keys = [...new Set(notices.map(code => code.replace(/^Контроль:\s*/, '')))];
+  const changes = keys.filter(code => changeCodes.has(code)).map(code => code === 'blank_title_template_added'
+    ? 'Добавлен шаблон титульного листа.' : warningText(code));
+  // Report source limitations, not a workflow the reader must complete.
+  const limits: string[] = [];
+  if (keys.some(code => /^table_(title_unconfirmed|caption_missing)/.test(code))) {
+    limits.push('Названия, которых не было в исходнике, не придуманы.');
+  }
+  if (keys.some(code => /^(manual_contents_unverified|manual_toc_unmatched_preserved|complex_toc_preserved)$/.test(code))) {
+    limits.push('Исходное оглавление сохранено там, где не удалось однозначно определить ссылки.');
+  }
+  if (keys.includes('protected_cover_requires_layout_review')) limits.push('Сложная вёрстка исходного титульного листа сохранена.');
+  if (keys.includes('duplicate_figure_number')) limits.push('В подписях рисунков повторяются номера. Движок не стал угадывать соответствие ссылок.');
+  if (keys.includes('duplicate_equation_number')) limits.push('У формул повторяются номера. Движок не стал угадывать соответствие ссылок.');
+  if (keys.includes('page_numbers_estimated')) limits.push('Номера страниц в оглавлении предварительные.');
+  if (keys.includes('independent_acceptance_review') && !limits.length) limits.push('Некоторые элементы исходника не удалось уверенно распознать.');
+  if (!changes.length && !limits.length) return null;
+  return <details className="disclosure">
+    <summary>Что изменилось</summary>
+    {changes.length > 0 && <ul>{changes.map(change => <li key={change}>{change}</li>)}</ul>}
+    {limits.length > 0 && <><p className="note">Особенности результата</p>
+      <ul>{limits.map(limit => <li key={limit}>{limit}</li>)}</ul></>}
+  </details>;
 }
 
 export default function App() {
@@ -105,7 +129,7 @@ export default function App() {
           <h1 id="main-heading">{mode === 'pdf-demo' ? 'Из PDF в Word' : 'Оформление отчётов Word'}</h1>
           <p>{mode === 'pdf-demo'
             ? 'Загрузите PDF и скачайте редактируемый DOCX с оформлением по профилю Губкинского университета.'
-            : 'Настройте титульный лист, содержание и оформление по профилю Губкинского университета.'}</p>
+            : 'Загрузите DOCX и скачайте оформленный отчёт по профилю Губкинского университета.'}</p>
         </div>
         <PagePreview />
       </section>
@@ -145,17 +169,10 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
   const [pdfSource, setPdfSource] = useState<Pick<File, 'name' | 'size'> | null>(null);
   const [pdfNote, setPdfNote] = useState('');
   const [file, setFile] = useState<File | null>(null);
-  const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [phase, setPhase] = useState<Phase>(null);
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [inspectAll, setInspectAll] = useState(false);
-  const [reviewLimit, setReviewLimit] = useState(60);
-  const [options, setOptions] = useState(baseSettings);
-  const [depth, setDepth] = useState(3);
-  const [overrides, setOverrides] = useState<NonNullable<FormatOptions['overrides']>>({});
-  const [bibliography, setBibliography] = useState<NonNullable<FormatOptions['bibliography_approvals']>>({});
   const worker = useRef(new DocumentWorker());
   const fileInput = useRef<HTMLInputElement>(null);
   const downloadUrl = useRef('');
@@ -193,29 +210,15 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
     setPhase(null);
   }
 
-  // The download and any running export belong to one settings snapshot.
-  // Never leave an older file available after an edit; analysis stays valid.
-  useLayoutEffect(() => {
-    if (!analysis) return;
-    if (phase) cancel();
-    if (downloadUrl.current) clearResult();
-  }, [options, depth, overrides, bibliography]);
-
   function reset() {
     cancel();
     clearResult();
     chosenFile.current = null;
-    setInspectAll(false);
-    setReviewLimit(60);
     if (fileInput.current) fileInput.current.value = '';
     setFile(null);
-    setAnalysis(null);
     setError('');
     setPdfNote('');
     setPdfSource(null);
-    setOverrides({});
-    setBibliography({});
-
   }
 
   function receive(message: Reply) {
@@ -227,14 +230,16 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
     setPhase(null);
     if (message.type === 'error') {
       setError(message.message);
-    } else if (message.type === 'analysis') {
-      setAnalysis(message.analysis);
-    } else {
-      void finishExport(message);
+    } else if (message.type === 'export') {
+      if (message.info.independent_acceptance?.status === 'FAIL') {
+        setError('При обработке изменились данные документа. Результат не выдан.');
+        return;
+      }
+      finishExport(message);
     }
   }
 
-  async function finishExport(message: Extract<Reply, { type: 'export' }>) {
+  function finishExport(message: Extract<Reply, { type: 'export' }>) {
     const file = chosenFile.current;
     const blob = new Blob([message.bytes], {
       type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -245,15 +250,15 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
     setResult({ url, name, info: message.info, metrics: message.measurements });
   }
 
-  function run(action: 'analyze' | 'format', input: File, format?: FormatOptions) {
+  function run(input: File) {
     setError('');
-    setPhase(action);
+    setPhase('format');
     cancelTimer();
     phaseTimer.current = setTimeout(() => {
       cancel();
       setError('Обработка заняла больше 90 секунд. Попробуйте меньший документ.');
     }, 90_000);
-    void worker.current.run(action, input, receive, format);
+    void worker.current.run('format', input, receive, { ...baseSettings, toc_depth: 3 });
   }
 
   async function pick(input?: File) {
@@ -290,44 +295,19 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
         if (pagination.current === controller) { pagination.current = null; setPhase(null); }
       }
     }
-    chosenFile.current = input; setFile(input); run('analyze', input);
+    chosenFile.current = input;
+    setFile(input);
+    run(input);
   }
-
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!analysis || !file || phase) return;
-    clearResult();
-    run('format', file, {
-      ...options,
-      toc_depth: depth, source_digest: analysis.source_digest, overrides,
-      bibliography_approvals: bibliography,
-    });
-  }
-
-  function changeSource(id: number, event: ChangeEvent<HTMLSelectElement>) {
-    const kind = event.target.value;
-    setBibliography(current => {
-      const updated = { ...current };
-      if (kind) updated[id] = { kind };
-      else delete updated[id];
-      return updated;
-    });
-  }
-
-  const editable = analysis?.blocks.filter(block => block.preview && (
-    ['candidate_heading', 'heading', 'unnumbered_heading'].includes(block.kind)
-    || (inspectAll && block.kind === 'paragraph')
-  )) ?? [];
-  const unresolved = analysis?.links.filter(link => link.state === 'review').length ?? 0;
 
   return (
-      <form className="workspace" onSubmit={submit}>
+      <div className="workspace automatic-workspace">
         <section className="card document" aria-labelledby="document-title">
           <div className="card-heading">
             <h2 id="document-title">{pdfMode ? <>PDF → DOCX <span className="demo-label">Демо-версия</span></> : 'Документ'}</h2>
             {pdfMode ? <p id="pdf-limits">Подойдёт PDF с выделяемым текстом, простыми таблицами и отдельными рисунками. Сканы и сложную вёрстку не поддерживаем. До 60 страниц, без OCR.</p>
               : demoTabs ? <p>Загрузите отчёт Word. Есть только PDF? <a className="demo-link" href="#pdf-demo">Демо-версия импорта PDF</a></p>
-              : <p>Загрузите исходный отчёт, чтобы проверить его структуру.</p>}
+              : <p>Файл оформится автоматически после загрузки.</p>}
             {pdfPreview && <p className="note">Пробный импорт PDF на этом устройстве: текст, простые таблицы и отдельно расположенные рисунки. Без OCR.</p>}
           </div>
           <input ref={fileInput} className="assistive" id="word-file" type="file"
@@ -356,129 +336,23 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
             </div>}
             {error && <p className="error">{error}</p>}
             {pdfNote && <p className="note">{pdfNote}</p>}
-            {file && !analysis && !phase && <button className="button secondary" type="button" onClick={() => run('analyze', file)}>
-              Повторить анализ
+            {file && !phase && !result && !error && <button className="button secondary" type="button" onClick={() => run(file)}>
+              Повторить обработку
             </button>}
-          </div>
 
-          {analysis && <>
-            <div className="inventory" aria-label="Структура документа">
-              {[['tables', 'Таблицы'], ['formulas', 'Формулы'], ['charts', 'Диаграммы'], ['drawings', 'Рисунки и графики']].map(([key, label]) =>
-                <div key={key}><strong>{analysis.inventory[key] ?? 0}</strong><span>{label}</span></div>)}
-            </div>
-            <Warnings warnings={analysis.warnings} />
-            {unresolved > 0 && <p className="note">Ссылки на объекты, требующие проверки: {unresolved}.</p>}
-            <details className="disclosure">
-              <summary>Проверить заголовки <span>{editable.length}</span></summary>
-              <label className="toggle"><span>Показать обычные абзацы</span>
-                <input type="checkbox" checked={inspectAll} onChange={event => {
-                  setInspectAll(event.target.checked);
-                  setReviewLimit(60);
-                }} />
-              </label>
-              {!editable.length && <p className="note">Заголовки не распознаны. Откройте список абзацев и назначьте нужные уровни.</p>}
-              <ul className="review-list">
-                {editable.slice(0, reviewLimit).map(block => <li key={block.id}>
-                  <span>{block.preview}</span>
-                  <select aria-label={`Тип блока ${block.id + 1}`}
-                    value={overrides[block.id] ? (overrides[block.id].kind === 'heading' ? String(overrides[block.id].level) : overrides[block.id].kind) : ''}
-                    onChange={event => {
-                      const value = event.target.value;
-                      setOverrides(current => {
-                        const next = { ...current };
-                        if (!value) delete next[block.id];
-                        else next[block.id] = ['paragraph', 'unnumbered_heading'].includes(value)
-                          ? { kind: value, level: 1 } : { kind: 'heading', level: Number(value) };
-                        return next;
-                      });
-                    }}>
-                    <option value="">{block.kind === 'heading' ? `Уровень ${block.level} · из файла`
-                      : block.kind === 'unnumbered_heading' ? 'Заголовок без номера · из файла'
-                        : block.kind === 'paragraph' ? 'Абзац · из файла' : 'Проверить'}</option>
-                    <option value="paragraph">Основной текст</option>
-                    <option value="unnumbered_heading">Заголовок без номера</option>
-                    {[1, 2, 3].map(level => <option key={level} value={level}>Заголовок {level}</option>)}
-                  </select>
-                </li>)}
-              </ul>
-              {editable.length > reviewLimit && <button className="button quiet" type="button"
-                onClick={() => setReviewLimit(current => current + 60)}>Показать ещё абзацы</button>}
-            </details>
-            {analysis.bibliography.length > 0 && options.bibliography && <details className="disclosure">
-              <summary>Проверить список литературы <span>{analysis.bibliography.length}</span></summary>
-              {analysis.bibliography.slice(0, 50).map(entry => <div className="source-entry" key={entry.id}>
-                <p>{entry.raw}</p>
-                {entry.possible_duplicate && <small>Возможный дубликат</small>}
-                <select aria-label={`Тип источника ${entry.id + 1}`}
-                  value={bibliography[entry.id]?.kind ?? ''} onChange={event => changeSource(entry.id, event)}>
-                  <option value="">Сохранить исходную запись</option>
-                  {Object.entries(sources).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-                </select>
-                {bibliography[entry.id] && <div className="field-grid">
-                  {bibliographyFields[bibliography[entry.id].kind]?.map(key => <label key={key}>
-                    {bibliographicLabels[key]}
-                    <input maxLength={4000} value={bibliography[entry.id][key] ?? ''}
-                      onChange={event => setBibliography(current => ({
-                        ...current, [entry.id]: { ...current[entry.id], [key]: event.target.value },
-                      }))} />
-                  </label>)}
-                </div>}
-              </div>)}
-              {analysis.bibliography.length > 50 && <p className="note">Показаны первые 50 записей.</p>}
-            </details>}
-          </>}
+          </div>
 
           {result && <div className="output" data-wasm-bytes={result.metrics.wasmBytes}
             data-processing-ms={Math.round(result.metrics.processingMs)}>
             <div className="output-heading"><span className="result-dot" aria-hidden="true">✓</span>
-              <div><h3>{pdfMode ? 'DOCX для проверки' : 'Документ готов'}</h3><span>{result.info.independent_acceptance?.status === 'FAIL' ? 'Обнаружены изменения защищённых данных' : result.info.independent_acceptance?.status === 'REVIEW' ? 'Требуется проверка изменений' : 'Контроль структуры выполнен; вёрстка не подтверждена'}</span></div></div>
+              <h3>Документ готов</h3></div>
             <div className="template-actions">
               <a className="button primary" href={result.url} download={result.name}>Скачать DOCX</a>
             </div>
-            {pdfMode && <p>Перед сдачей сверьте числа, формулы, таблицы и подписи с исходным PDF.</p>}
-            <p>Номера страниц рассчитаны приблизительно. После открытия в Word обновляйте поля{result.info.has_toc ? ' через команду обновления оглавления' : ''}.</p>
-            <Warnings warnings={result.info.warnings} />
+            <ResultDetails notices={result.info.warnings} />
           </div>}
         </section>
 
-        <aside className="card preferences" aria-labelledby="settings-title">
-          <div className="card-heading">
-            <h2 id="settings-title">Оформление</h2>
-            <p>Профиль по двум оформленным образцам</p>
-          </div>
-          <dl className="profile-spec">
-            <div><dt>Страница</dt><dd>A4</dd></div>
-            <div><dt>Основной текст</dt><dd>Times New Roman, 14 пт</dd></div>
-            <div><dt>Межстрочный интервал</dt><dd>1,5</dd></div>
-            <div><dt>Поля слева / справа</dt><dd>25 / 15 мм</dd></div>
-            <div><dt>Поля сверху / снизу</dt><dd>20 / 20 мм</dd></div>
-          </dl>
-
-          <details className="disclosure">
-            <summary>Что оформить</summary>
-            {settings.map(([key, label]) => <label className="toggle" key={key}>
-              <span>{label}</span>
-              <input type="checkbox" checked={options[key]} onChange={event =>
-                setOptions(current => ({ ...current, [key as Setting]: event.target.checked }))} />
-            </label>)}
-            {options.toc && <label className="inline-field">Уровни содержания
-              <select value={depth} onChange={event => setDepth(Number(event.target.value))}>
-                <option value={2}>1–2</option><option value={3}>1–3</option>
-              </select>
-            </label>}
-          </details>
-          <details className="disclosure">
-            <summary>Титульный лист</summary>
-            {analysis?.cover_state === 'present'
-              ? <p className="note">Титульный лист взят из исходного файла.</p>
-              : analysis?.cover_state === 'uncertain'
-                ? <p className="note">Начало похоже на титульный лист. Оставим его без добавления второй страницы.</p>
-                : <p className="note">Если титульного листа нет, добавим шаблон. Заполните его в Word после скачивания.</p>}
-          </details>
-          <button type="submit" className="button primary apply" disabled={!analysis || Boolean(phase)}>
-            Оформить документ
-          </button>
-        </aside>
-      </form>
+      </div>
   );
 }

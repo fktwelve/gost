@@ -177,7 +177,7 @@ def apply_bibliography(package, ids, entries, approvals, indent=709):
         simple = plain_paragraph(node)
         props = assign(node, ids["FKBibliography"], keep_list=False, preserve_breaks=False)
         remove(props, "tabs", "rPr")
-        ensure(props, "jc", {"val": "both"})
+        ensure(props, "jc", {"val": "left"})
         ensure(props, "spacing", {"before": 0, "after": 0, "line": 360, "lineRule": "auto", "beforeAutospacing": 0, "afterAutospacing": 0})
         ensure(props, "keepNext", {"val": 0})
         ensure(props, "pageBreakBefore", {"val": 0})

@@ -3,7 +3,7 @@ from collections import Counter
 from dataclasses import dataclass
 import re
 
-from .analyze import classify, named_roles, text
+from .analyze import classify, figure_prose, named_roles, paragraph_style, text
 from .fields import field_runs, has_field, text_run
 from .opc import M, W, children, first
 from .styles import assign
@@ -148,7 +148,7 @@ def map_references(package, profile=None):
         # ranges or letter suffixes. Other object families stay independent.
         for mention in COMPOUND_MENTION.finditer(content):
             blocked.add(family(mention[1]))
-        if (caption := CAPTION.match(content)) is not None:
+        if (caption := CAPTION.match(content)) is not None and not figure_prose(content):
             category = family(caption.group(1))
             # Previously exported placeholders can already carry a number
             # mentioned in the source. Never turn that coincidence into a REF.
@@ -167,6 +167,9 @@ def map_references(package, profile=None):
             else:
                 blocked.add(category)
             continue
+        if re.fullmatch(r'\s*—\s+\d{1,5}\s*', content) and node.getElementsByTagNameNS(M, 'oMath'):
+            # No proof that this is a label: do not renumber other expressions across it.
+            blocked.add("equation")
         if kind == "math":
             match = EQUATION.fullmatch(content)
             if match and not has_field(node, "SEQ"):
@@ -193,6 +196,16 @@ def map_references(package, profile=None):
                 blocked.add(category)
     if any(r.kind == "table" and r.old in provisional_tables for r in references):
         blocked.add("table")
+    # A layout break may have prevented SEQ on first export and then been
+    # compacted. Do not change a managed, continuous 1..n series to А.1 on
+    # reimport when the appendix figure already has a literal body reference.
+    figures = [t for t in targets if t.kind == 'figure']
+    mentioned = {r.old for r in references if r.kind == 'figure'}
+    if (len(figures) > 1 and not any(t.scope for t in figures[:-1]) and figures[-1].scope
+            and figures[-1].old in mentioned
+            and all(t.old == str(i) and paragraph_style(t.node).endswith('FKFigureCaption')
+                    for i, t in enumerate(figures, 1))):
+        blocked.add('figure')
     return targets, references, blocked
 
 

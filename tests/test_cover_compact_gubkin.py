@@ -1,0 +1,83 @@
+"""Regression for a short academic cover with a glued numeric course."""
+from io import BytesIO
+import json
+from pathlib import Path
+from unittest import TestCase
+
+from docx import Document
+
+from engine_py.fkgost.analyze import find_cover, visible_text
+from engine_py.fkgost.cover_contract import GUBKIN_LINES, MINISTRY_LINES, _DEPARTMENT_SPLIT
+from engine_py.fkgost.opc import Package, W, children, first
+from engine_py.fkgost.web_export import format_site_docx
+from engine_py.fkgost.word import value
+PROFILE = json.loads((Path(__file__).resolve().parents[1] / "profiles" / "default.json").read_text())
+
+
+class CompactGubkinCover(TestCase):
+    def test_numeric_course_requires_metadata_boundary(self):
+        for glued in ('Кафедра независимых измерений Курс 4',
+                      'Кафедра независимых измерений Курс: Измерения'):
+            self.assertEqual(len(_DEPARTMENT_SPLIT.split(glued)), 2)
+        for label in ('Кафедра изучает курс развития отрасли',
+                      'Кафедра исследует курс 4 семестра'):
+            self.assertEqual(_DEPARTMENT_SPLIT.split(label), [label])
+
+    def test_exact_short_cover_contract(self):
+        source=Document()
+        for row in ('Министерство науки и высшего образования','Российской Федерации',
+                    'Российский государственный университет нефти и газа','имени И. М. Губкина',' ',
+                    'Факультет вычислительных моделей','Кафедра независимых измерений   Курс 4',' ',
+                    'ДОМАШНЕЕ    ЗАДАНИЕ № 8','Проверка результатов','лабораторных измерений',
+                    'Вариант   2','Выполнила:\tстудентка Волкова Н. В.','Группа РГ-23-20',
+                    'Проверила: доцент Павлова Т. Н.','Москва  2026'):
+            source.add_paragraph(row)
+        source.add_heading('Введение',1)
+        source.add_paragraph('Исходные значения.')
+        source.add_heading('Выводы',1)
+        source.add_paragraph('Измерения выполнены.')
+        raw=BytesIO();source.save(raw)
+        output=format_site_docx(raw.getvalue(),PROFILE)['bytes']
+        pkg=Package(output); body=first(pkg.document.documentElement,W,'body')
+        i,city=find_cover(body); nodes=children(body)[:i+1]
+        rows=[visible_text(n) for n in nodes]
+        self.assertEqual(rows,[*MINISTRY_LINES,
+            *GUBKIN_LINES,'',
+            'Факультет вычислительных моделей','Кафедра независимых измерений','',
+            'Домашнее задание № 8','Проверка результатов лабораторных измерений','Вариант 2',
+            'Выполнила:','студентка группы РГ-23-20','Волкова Н. В.','Проверила:',
+            'доцент','Павлова Т. Н.','Москва, 2026'])
+        for index,n in enumerate(nodes):
+            pp=first(n,W,'pPr')
+            self.assertEqual(value(first(pp,W,'jc')),'right' if 14<=index<=19 else 'center')
+            self.assertEqual(value(first(first(pp,W,'rPr'),W,'sz')),'32' if index<7 else '28')
+            self.assertEqual(value(first(pp,W,'spacing'),'line'),'240' if index in (7,10) else '360')
+        self.assertEqual(format_site_docx(output,PROFILE)['bytes'],output)
+
+    def test_explicit_discipline_preserved_numeric_year_omitted_and_body_kept(self):
+        for institution in ('РГУ нефти и газа (НИУ) имени И. М. Губкина','Институт технических измерений'):
+            with self.subTest(institution=institution):
+                source=Document()
+                for row in (*MINISTRY_LINES,institution,
+                            'Кафедра независимых измерений Курс обучения: IV',
+                            'Курс: «Гидравлика»','Домашнее задание № 8','Проверка результатов',
+                            'Выполнила: Волкова Н. В.','Проверила: Павлова Т. Н.','Москва, 2026'):
+                    source.add_paragraph(row)
+                source.add_heading('Введение',1)
+                source.add_paragraph('Курс 4 упоминается здесь как часть исходного текста.')
+                source.add_heading('Выводы',1)
+                source.add_paragraph('Исходные значения.')
+                raw=BytesIO();source.save(raw)
+                output=format_site_docx(raw.getvalue(),PROFILE)['bytes']
+                pkg=Package(output); body=first(pkg.document.documentElement,W,'body')
+                index,_=find_cover(body)
+                rows=[visible_text(n) for n in children(body)]
+                self.assertIn('Курс: «Гидравлика»',rows[:index])
+                self.assertIn('Кафедра независимых измерений',rows[:index])
+                self.assertFalse(any('Курс обучения: IV' in r for r in rows[:index]))
+                self.assertIn('Курс 4 упоминается здесь как часть исходного текста.',rows[index:])
+                if institution.startswith('РГУ'):
+                    self.assertEqual(rows[:7],[*MINISTRY_LINES,*GUBKIN_LINES])
+                else:
+                    self.assertEqual(rows[2],institution)
+                    self.assertNotIn(GUBKIN_LINES[0],rows[:index])

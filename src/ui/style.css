@@ -246,6 +246,7 @@ select, input:not([type="checkbox"]):not([type="file"]) {
 .output-heading h3 { margin: 0; font-size: 16px; }
 .output-heading div > span { color: var(--green); font-size: 13px; }
 .result-dot { display: grid; place-content: center; width: 31px; height: 31px; border-radius: 100%; background: #429c7326; color: var(--green); }
+.result-dot.review { background: var(--warning-bg); color: var(--warning); }
 .output p { font-size: 13px; line-height: 1.52; color: var(--muted); margin: 10px 0 0; }
 footer {
   display: flex;
@@ -435,3 +436,6 @@ body, #root { min-height: 100vh; min-height: 100dvh; }
   .mode-tabs button { font-size: 14px; min-width: 0; padding: 9px 4px; }
   .mode-bar .privacy { font-size: 12px; }
 }
+
+.workspace.automatic-workspace { grid-template-columns: minmax(0, 1fr); }
+.automatic-workspace .output .disclosure { margin-top: 16px; }

@@ -5,7 +5,7 @@ from .word import ensure,remove,value,save,element
 from .fields import text_run,has_field
 from .styles import formatting
 from .references import LITERAL_ID
-from .analyze import text,visible_text,find_cover,protected_front,paragraph_style,bibliography_heading
+from .analyze import figure_prose,text,visible_text,find_cover,protected_front,paragraph_style,bibliography_heading
 
 CAP=re.compile(r'^\s*(таблица|табл\.?|рисунок|рис\.?)\s*№?\s*('+LITERAL_ID+r')\s*(?:[.\-–—:/]\s*)?(.*)$',re.I)
 EQ=re.compile(r'^\s*(?:форм\.?\s*|№\s*)?[\[(]?\s*(\d{1,5})\s*[\])]?\.?\s*$',re.I)
@@ -45,6 +45,30 @@ def adjacent(n,d):
     return x
 
 def picture(n):return n is not None and n.localName=='p' and not text(n).strip() and bool(n.getElementsByTagNameNS(W,'drawing'))
+
+def dash_label(n, s):
+    """An em dash is a label separator only in a verified consecutive OMML series."""
+    label = re.fullmatch(r'—\s+([1-9]\d{0,4})', s)
+    if not label or len(children(n, M, 'oMath')) != 1:
+        return None
+    content = [c for c in children(n) if c.localName != 'pPr']
+    if content[0].namespaceURI != M:
+        return None
+    for step in (-1, 1):
+        p = n
+        for _ in range(5):
+            p = adjacent(p, step)
+            if p is None or p.localName != 'p' or p.getElementsByTagNameNS(W, 'sectPr'):
+                return None
+            if p.getElementsByTagNameNS(M, 'oMath'):
+                other = EQ.fullmatch(text(p))
+                if not other or int(other[1]) != int(label[1]) + step:
+                    return None
+                break
+        else:
+            return None
+    return label
+
 
 def prepare(pkg):
     """Canonicalize only locally verified labels, without touching table/math data."""
@@ -87,11 +111,11 @@ def prepare(pkg):
         if n in front:continue
         if re.fullmatch(r"(?:FK_)*TOC[1-9]",paragraph_style(n)):continue
         t=text(n).strip(); cap=CAP.fullmatch(t)
-        if bibliography_heading(visible_text(n)) and t != 'Список литературы':
+        if bibliography_heading(visible_text(n)) and ' '.join(t.casefold().split()).rstrip('.:') not in {'список литературы', 'нормативные источники'}:
             if replace_heading_label(n,'Список литературы'):
                 t=text(n).strip();changes.append('bibliography_heading_canonicalized')
             else:pkg.warnings.append('complex_bibliography_heading_preserved')
-        if cap and simple(n):
+        if cap and simple(n) and not figure_prose(t):
             table=cap[1].casefold().startswith('табл'); before=adjacent(n,-1);after=adjacent(n,1)
             pred=lambda x: x is not None and x.localName=='tbl' if table else picture(x)
             # Prefer the correct side; move only if opposite neighbour is uniquely suitable.
@@ -127,8 +151,8 @@ def prepare(pkg):
                 changes.append('caption_canonicalized')
             continue
         # Number labels attached to native display math, not ordinary inline formulae.
-        if n.getElementsByTagNameNS(M,'oMath') and EQ.fullmatch(t) and all(c.namespaceURI==M or c.localName=='pPr' or (c.localName=='r' and all(r.localName in {'rPr','t','tab'} for r in children(c))) for c in children(n)):
-            number=EQ.fullmatch(t)[1];replace(n,'('+number+')');changes.append('equation_label_canonicalized');continue
+        if n.getElementsByTagNameNS(M,'oMath') and (label := EQ.fullmatch(t) or dash_label(n,t)) and all(c.namespaceURI==M or c.localName=='pPr' or (c.localName=='r' and all(r.localName in {'rPr','t','tab'} for r in children(c))) for c in children(n)):
+            number=label[1];replace(n,'('+number+')');changes.append('equation_label_canonicalized');continue
         role,level,_=classify(n,roles); h=HEAD.fullmatch(t)
         if not h and simple(n) and (t.isupper() or t.islower()) and role in {'heading','unnumbered_heading','appendix','unnumbered_subheading'}:
             label=sentence_case(t)
@@ -268,6 +292,14 @@ def visual_contract(pkg,profile):
     if cover:front.update(children(body)[:cover[0]+1])
     _format_decimal_markers(pkg, profile, body, front)
     roles=named_roles(pkg)
+    # Word localizes TOC names and can serialize their style IDs as numbers.
+    # Do not let the prose pass apply a first-line indent to those rows.
+    from .word import rel_part
+    part=rel_part(pkg,'styles')
+    toc_aliases={value(n,'styleId') for n in children(pkg.dom(part).documentElement,W,'style')
+                 if value(n,'type')=='paragraph' and re.fullmatch(
+                     r'(?:fkgost – )?(?:Содержание|TOC) ?[1-9]',
+                     value(first(n,W,'name')),re.I)} if part else set()
     def run_format(rp,bold=False):
         direct_run_format(rp,profile,bold)
     # Delete purely decorative filler only where a new-page heading already supplies the break.
@@ -302,7 +334,7 @@ def visual_contract(pkg,profile):
                     if not run.getElementsByTagNameNS(W,'drawing'):run_format(ensure(run,'rPr'),role.endswith('FKTitleWork'))
             continue
         for p in ([block] if block.localName=='p' else list(block.getElementsByTagNameNS(W,'p'))):
-            style=paragraph_style(p);t=text(p); pp=ensure(p,'pPr');cell=block.localName=='tbl';cap=CAP.fullmatch(t.strip()); cont=bool(re.match(r'^Продолжение таблицы\s+',t,re.I)); fig=picture(p)
+            style=paragraph_style(p);t=text(p); pp=ensure(p,'pPr');cell=block.localName=='tbl';cap=None if figure_prose(t) else CAP.fullmatch(t.strip()); cont=bool(re.match(r'^Продолжение таблицы\s+',t,re.I)); fig=picture(p)
             # A numbered list item can itself be an explicit table caption.
             # Keep its original ordinal and title; never promote ordinary prose.
             ordered_prefix = None
@@ -314,7 +346,7 @@ def visual_contract(pkg,profile):
                 if label and next_block is not None and (next_block.namespaceURI, next_block.localName) == (W,'tbl'):
                     cap = CAP.fullmatch(t[label.start(1):].strip())
                     ordered_prefix = label
-            toc=bool(re.search(r'TOC[1-9]$',style)); header=style.endswith('FKTOCHeader'); heading=style in roles and not toc and not header
+            toc=style in toc_aliases or bool(re.search(r'TOC[1-9]$',style)); header=style.endswith('FKTOCHeader'); heading=style in roles and not toc and not header
             eq=bool(p.getElementsByTagNameNS(M,'oMath')) and bool(EQ.fullmatch(t.strip()))
             remove(pp,'shd','pBdr','mirrorIndents','contextualSpacing')
             ensure(pp,'snapToGrid',{'val':0});ensure(pp,'adjustRightInd',{'val':0})

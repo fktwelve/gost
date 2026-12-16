@@ -22,7 +22,7 @@ TABLE_ID = r'((?:[А-ЯЁA-Z]\.)?\d+(?:[.-]\d+)*)'
 CONT_ID = re.compile(r'^\s*продолжение таблицы\s+(?:№\s*)?'+TABLE_ID+r'\.?\s*$',re.I)
 TABLE_CAP_ID = re.compile(r'^\s*табл(?:ица)?\.?\s*(?:№\s*)?'+TABLE_ID+r'(?![\w\d])',re.I)
 MANUAL = re.compile(r'^(.+?)(?:[.\u2026 ]{3,}|\t+)\d+\s*$', re.S)
-FORMULA_LABEL = re.compile(r'^(?:(?:форм\.|формула|№)\s*)?(?:\((\d+)\)|\[(\d+)\]|(\d+)[.)]?)$',re.I)
+FORMULA_LABEL = re.compile(r'^(?:(?:форм\.|формула|№)\s*)?(?:\((\d+)\)|\[(\d+)\]|(\d+)[.)]?|—\s+(\d{1,5}))$',re.I)
 HEADING_LABEL = re.compile(r'^(\d{1,3}(?:\.\d{1,3})*)(?:[.)])?\s+(\S.*)$')
 
 def norm(s):
@@ -57,7 +57,7 @@ def rows(table):
                    tuple((k,value(first(first(c,W,'tcPr'),W,k))) for k in ('gridSpan','vMerge','hMerge') if first(first(c,W,'tcPr'),W,k) is not None))
                   for c in children(r,W,'tc')) for r in children(table,W,'tr')]
 
-def tables(pkg,verified_markers=None):
+def tables(pkg,verified_markers=None, *, omit_proven_padding=False):
     """Merge only explicit adjacent continuations with identical marked headers.
     Retain nested tables separately; no global deduplication of rows."""
     groups=[]; last=None; caption=''; caption_index=None
@@ -78,7 +78,14 @@ def tables(pkg,verified_markers=None):
             continue
         if n.localName!='tbl':
             last=None; continue
-        rr=rows(n); head=[]
+        table=n
+        if omit_proven_padding and any(first(first(r,W,'trPr'),W,'gridAfter') is not None
+                                       for r in children(n,W,'tr')):
+            from .objects import trim_invisible_right_grid
+            candidate=n.cloneNode(True)
+            if trim_invisible_right_grid(candidate, proven=True):
+                table=candidate
+        rr=rows(table); head=[]
         for r, signature in zip(children(n,W,'tr'),rr):
             h=first(first(r,W,'trPr'),W,'tblHeader')
             if h is None or value(h) in ('0','false','off'): break
@@ -281,7 +288,7 @@ def paragraphs(pkg,verified_markers=None):
         if s: result.append((i,s))
     return result
 
-def contents_inventory(pkg):
+def contents_inventory(pkg, *, stable_errors=False):
     """Independent checks of the physical TOC region and its actual link targets."""
     nodes=children(body(pkg));headers=[];manual=[];field_rows=[];bad_links=[]
     bookmark_nodes={}
@@ -323,7 +330,19 @@ def contents_inventory(pkg):
                     if heading_key(label)==heading_key(actual):continue
                     if left and not right and heading_key(left[2])==heading_key(actual):continue
                     invalid=True
-            if invalid:bad_links.append(i)
+            if invalid:
+                if stable_errors:
+                    # Moving an unchanged bad row by editing unrelated cover
+                    # spacing must not be reported as a new corrupt link.
+                    # Compare the source label, instruction and destinations,
+                    # not a page number cache or document block offsets.
+                    bad_links.append((tuple(sorted(fields)), tuple(
+                        (value(h, 'anchor'), norm(visible_text(h)), tuple(
+                            norm(visible_text(target))
+                            for target in bookmark_nodes.get(value(h, 'anchor'), ())))
+                        for h in links)))
+                else:
+                    bad_links.append(i)
     for i in headers:
         count=0
         for n in nodes[i+1:]:
@@ -455,6 +474,83 @@ def equation_labels(pkg):
         labels.append(next((s for s in m.groups() if s is not None),None) if m else None)
     return labels
 
+
+def duplicate_object_labels(pkg):
+    """Count displayed labels, not in-text references or individual OMML runs."""
+    figures, equations = Counter(), Counter()
+    caption = re.compile(r'^рис(?:унок|\.)\s*№?\s*((?:[А-ЯЁA-Z]\.)?\d+(?:[.-]\d+)*)'
+                         r'(?=\s*(?:$|[–—:-]|\.\s))', re.I)
+    for p in children(body(pkg), W, 'p'):
+        value = visible_text(p).strip()
+        if p.getElementsByTagNameNS(M, 'oMath'):
+            m = FORMULA_LABEL.fullmatch(value)
+            if m:
+                equations[next(x for x in m.groups() if x)] += 1
+        elif paragraph_style(p).endswith('FKFigureCaption') and (m := caption.match(value)):
+            figures[m[1].upper()] += 1
+    for kind, counts in (('figure', figures), ('equation', equations)):
+        duplicates = [number for number, count in counts.items() if count > 1]
+        if duplicates:
+            yield 'duplicate_' + kind + '_number', duplicates
+
+def exact_linked_heading_wraps(a, b, pa, pb):
+    """Independently prove two visual heading fragments became one.
+
+    Require agreement between both source links, their adjacent source
+    paragraphs, the preserved bookmark and a matching output page link.
+    Reconcile only the two audited strings, never remove their tokens.
+    """
+    controls = children(body(a), W, 'sdt')
+    if not controls:
+        return pa
+    original = children(body(a))
+    output = children(body(b))
+    incoming, outgoing = dict(pa), dict(pb)
+    def bookmarks(blocks):
+        names = {}
+        for i, n in enumerate(blocks):
+            if n.localName == 'p':
+                for marker in children(n, W, 'bookmarkStart'):
+                    names.setdefault(value(marker, 'name'), []).append(i)
+        return names
+    old, new = bookmarks(original), bookmarks(output)
+    emitted = {}
+    for row in output:
+        if row.localName != 'p' or not has_field(row, 'PAGEREF'):
+            continue
+        for link in children(row, W, 'hyperlink'):
+            name = value(link, 'anchor')
+            if name.startswith('fk_toc_') and len(new.get(name, ())) == 1:
+                if any(code.strip().split()[:2] == ['PAGEREF', name] for code in field_instructions(row)):
+                    emitted[new[name][0]] = norm(visible_text(link))
+    joins = {}
+    for control in controls:
+        if value(first(first(first(control, W, 'sdtPr'), W, 'docPartObj'), W, 'docPartGallery')) != 'Table of Contents':
+            continue
+        contents = first(control, W, 'sdtContent')
+        rows = children(contents) if contents is not None else []
+        for left, right in zip(rows, rows[1:]):
+            lhs, rhs = children(left, W, 'hyperlink'), children(right, W, 'hyperlink')
+            if len(lhs) != 1 or len(rhs) != 1:
+                continue
+            anchor = value(lhs[0], 'anchor')
+            if (not anchor or value(rhs[0], 'anchor') != anchor or len(old.get(anchor, ())) != 1
+                    or len(new.get(anchor, ())) != 1 or any(h.hasAttributeNS(REL[:-1], 'id') for h in (lhs[0], rhs[0]))):
+                continue
+            i, j = old[anchor][0], new[anchor][0]
+            suffix = re.fullmatch(r'(.+?)\t+\d+', visible_text(rhs[0]).strip())
+            if (not suffix or i+1 not in incoming or i not in incoming or j not in outgoing
+                    or any(paragraph_style(n) != 'Heading1' for n in (original[i], original[i+1], output[j]))
+                    or first(first(original[i+1], W, 'pPr'), W, 'numPr') is not None):
+                continue
+            fragments = norm(visible_text(lhs[0])), norm(suffix[1])
+            joined = ' '.join(fragments)
+            if ((incoming[i], incoming[i+1]) == fragments and outgoing[j] == joined
+                    and re.sub(r'^\d+\. ', '', emitted.get(j, '')) == joined):
+                joins[i] = joined
+    return [(i, joins.get(i, label)) for i, label in pa if i-1 not in joins]
+
+
 def heading_number_controls(a, b, pa, pb):
     """Reconcile unique, adjoined headings only when the actual label matches.
 
@@ -567,8 +663,73 @@ def exact_chart_title_captions(a,b):
         if name.strip() and ' '.join(name.split())==' '.join(m[1].split()):allowed.add(next_caption)
     return allowed
 
+def exact_training_cover(a,b):
+    """Prove the two template labels and preserve all other exact title text."""
+    city=re.compile(r'^(Москва)[ ,–-]*((?:19|20|21)\d{2})(\s*(?:г\.?)?)$',re.I)
+    ministry=['МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ','РОССИЙСКОЙ ФЕДЕРАЦИИ']
+    educational=re.compile(r'^федеральное государственное (?:(?:автономное|бюджетное) )?образовательное учреждение(?: высшего образования)?$',re.I)
+    institution=re.compile(r'^[«"]?(?:институт|университет|академия) [а-яё][^.;]{4,140}$',re.I)
+    fictional=re.compile(r'\bсведения о(?:б)? [^.]{0,180}?\b(?:институте|университете|академии|учебном заведении)\b[^.]{0,110}?\bвымышлены\b',re.I)
+    plain={'p','pPr','r','rPr','t','tab','br','lastRenderedPageBreak'}
+    def compress(t):return ' '.join(t.split())
+    def normal_city(match):
+        return match[1]+', '+match[2]+match[3]
+    def parse(pkg, allow_footer=False):
+        rows=[]
+        for i,n in enumerate(children(body(pkg))[:42]):
+            if n.namespaceURI!=W or n.localName!='p':return None
+            raw=visible_text(n)
+            label=compress(raw)
+            if hit:=city.fullmatch(label):
+                return i,rows,normal_city(hit),None
+            if re.fullmatch(r'(?:содержание|оглавление)(?:\s*стр\.?)?',label,re.I):
+                if not allow_footer or not i:return None
+                sections=pkg.document.getElementsByTagNameNS(W,'sectPr')
+                if not sections:return None
+                toggle=first(sections[0],W,'titlePg')
+                if toggle is None or value(toggle) in {'0','false','off'}:return None
+                refs=[ref for ref in children(sections[0],W,'footerReference') if value(ref,'type')=='first']
+                if len(refs)!=1:return None
+                link=pkg.rels[pkg.main].get(refs[0].getAttributeNS(REL[:-1],'id'))
+                if not link or link[0]!=REL+'footer' or link[2]:return None
+                parent=pkg.dom(link[1]).documentElement
+                ps=children(parent)
+                if len(ps)!=1 or ps[0].localName!='p' or any(n.localName in {'drawing','fldChar','fldSimple','object','hyperlink','sectPr','tab','br'} for n in ps[0].getElementsByTagNameNS(W,'*')):
+                    return None
+                hit=city.fullmatch(compress(visible_text(ps[0])))
+                return (i-1,rows,normal_city(hit),link[1]) if hit else None
+            if (any(c.localName not in plain for c in children(n))
+                    or any(v.localName not in plain for run in children(n,W,'r') for v in children(run))
+                    or n.getElementsByTagNameNS(W,'sectPr')):
+                return None
+            if any(value(br,'type') not in ('','textWrapping') for br in n.getElementsByTagNameNS(W,'br')):
+                return None
+            rows.extend(clean for raw_line in re.split(r'[\r\n\t]+',raw) if (clean:=compress(raw_line)))
+        return None
+    original,revised=parse(a,True),parse(b)
+    if not original or not revised or original[2]!=revised[2]:
+        return None
+    src=original[1]
+    if (revised[1][:2]!=ministry or len(src)<5 or not educational.fullmatch(src[0])
+            or not institution.fullmatch(src[1]) or
+            not any(re.match(r'^(?:факультет|кафедра)\b',r,re.I) for r in src) or
+            not any(re.match(r'^(?:отч[её]т|домашнее задание|.*? работа)\b',r,re.I) for r in src) or
+            not any(re.match(r'^(?:выполнил[аи]?|проверил[аи]?|исполнитель)\s*:',r,re.I) for r in src) or
+            not any(fictional.search(compress(visible_text(n))) for n in children(body(a))[original[0]+1:original[0]+66] if n.localName=='p')):
+        return None
+    if ' '.join(src)!=' '.join(revised[1][2:]):
+        return None
+    if original[3]:
+        footer=original[3]
+        if footer not in b.parts:return None
+        actual=b.dom(footer).documentElement
+        if visible_text(actual).strip() or any(actual.getElementsByTagNameNS(W,k) for k in ('drawing','object','fldChar','fldSimple')):
+            return None
+    return original[0],revised[0]
+
+
 def unchanged_cover_lines(a,b):
-    """Prove that a cover only split paragraphs at authored line boundaries."""
+    """Prove exact text preservation through explicitly labeled cover splits."""
     city=re.compile(r'^москва(?:\s*[,–-])?\s+(?:19|20|21)\d{2}(?:\s*г\.?)?$',re.I)
     work=re.compile(r'^(?:отч[её]т\b|(?:расч[её]тно[-–]графическая|курсовая|лабораторная|контрольная|практическая) работа|домашнее задание|расч[её]тная работа)',re.I)
     protected=('drawing','object','ins','del','sectPr','fldChar','fldSimple','hyperlink','sdt','footnoteReference','commentRangeStart')
@@ -593,6 +754,54 @@ def unchanged_cover_lines(a,b):
         return None
     before,after=cover(a,True),cover(b,False)
     if before and after:
+        # The user-approved full name is allowed only for a proved Gubkin
+        # opening and exact canonical output. Independently compare every
+        # remaining word, including names, credentials and actual discipline.
+        from .cover_contract import GUBKIN_LINES, MINISTRY_LINES, _GUBKIN_ID
+        old,new=before[1],after[1]
+        approved=(*MINISTRY_LINES,*GUBKIN_LINES)
+        if tuple(new[:len(approved)])==approved:
+            body_at=next((i for i,line in enumerate(old) if re.match(
+                r'^(?:факультет|кафедра|курс|дисциплина|вариант)\b',line,re.I)),None)
+            if body_at is not None:
+                ministry_rows=2 if tuple(x.upper() for x in old[:2])==MINISTRY_LINES else (
+                    1 if re.fullmatch(r'(?:министерство науки и высшего образования (?:российской федерации|рф)|минобрнауки (?:россии|рф))',old[0],re.I) else 0)
+                if ministry_rows and _GUBKIN_ID.fullmatch(' '.join(old[ministry_rows:body_at])):
+                    parts=[]; seen_work=False
+                    for line in old[body_at:]:
+                        seen_work |= bool(work.match(line))
+                        if not seen_work:
+                            # Omit an explicit year-of-study suffix, never a
+                            # named discipline or any number in body text.
+                            line=re.sub(r'(?:^| )курс(?: обучения)?(?: *[:：–—-] *| )'
+                                        r'(?:[1-6](?: *[-–](?:й|ый|ой|ий))?|I{1,3}|IV|VI?)'
+                                        r'(?: +курса?| *\(курс обучения\))?\.?$', '',line,flags=re.I)
+                        parts.append(re.sub(r'^домашнее задание\b','Домашнее задание',line,flags=re.I))
+                    original=' '.join(' '.join(parts).split())
+                    revised=' '.join(new[len(approved):])
+                    student_name=(r'(?:[А-ЯЁ][а-яё-]+ [А-ЯЁ]\. *[А-ЯЁ]\.'
+                                  r'|[А-ЯЁ]\. *[А-ЯЁ]\. [А-ЯЁ][а-яё-]+'
+                                  r'|[А-ЯЁ][а-яё-]+(?: [А-ЯЁ][а-яё-]+){2})')
+                    original=re.sub(
+                        rf'((?i:выполнил[аи]?: студент(?:ка)?)) ({student_name}) '
+                        r'(?i:группа|группы|гр\.) ([А-ЯЁA-Z0-9]+(?:[-–][А-ЯЁA-Z0-9]+)+)'
+                        r'(?= (?i:проверил[аи]?:))',r'\1 группы \3 \2',original)
+                    if len(re.findall(r'(?<!\w)(?:выполнил[аи]?|проверил[аи]?|исполнитель)\s*:',original,re.I))==2:
+                        def named_student(m):
+                            role,name,group=m.groups()
+                            student='студентка' if role.casefold()=='выполнила:' else 'студент'
+                            return f'{role} {student} группы {group} {name}'
+                        original=re.sub(
+                            rf'((?i:выполнила?:)) ({student_name}) '
+                            r'(?i:группа|группы|гр\.) ([А-ЯЁA-Z0-9]+(?:[-–][А-ЯЁA-Z0-9]+)+)'
+                            r'(?= (?i:проверил[аи]?:))',named_student,original,count=1)
+                    def canonical_city(s):
+                        return re.sub(r'(Москва) *(?:[,–-] *)?((?:19|20|21)\d{2})((?: г\.?)?)$',
+                                      r'\1, \2\3',s)
+                    if canonical_city(original)==canonical_city(revised):
+                        return before[0],after[0]
+
+    if before and after:
         # A combined ministry/university header has an explicit institutional
         # boundary independent of a soft break. Accept the split only at the
         # exact ministry ending and before a federal institution declaration.
@@ -614,6 +823,40 @@ def unchanged_cover_lines(a,b):
             if role:split.extend(role.groups())
             else:split.append(line)
         if split==after[1]:return before[0],after[0]
+    if before and after and re.match(r'^министерство\b',before[1][0],re.I):
+        candidates=[before[1]]
+        # Also validate multiple independent boundaries in the same revision.
+        if m:
+            candidates.append([m[1],m[2].lstrip(),*([m[3]] if m[3] else []),*lines[1:]])
+        for original in candidates:
+            exact=[]
+            role_kind=None
+            seen_work=False
+            person=re.compile(r'^((?:выполнил[аи]?|проверил[аи]?|исполнитель)\s*:) *(.*)$',re.I)
+            explicit_name=(r'(?:[А-ЯЁ][а-яё-]+(?: [А-ЯЁ][а-яё-]+){2}'
+                           r'|[А-ЯЁ][а-яё-]+ [А-ЯЁ]\. *[А-ЯЁ]\.'
+                           r'|[А-ЯЁ]\. *[А-ЯЁ]\. [А-ЯЁ][а-яё-]+)')
+            group=r'(?i:(?:студент(?:ка)? группы|групп[аы]|гр\.) [а-яёa-z0-9]+(?:[-–][а-яёa-z0-9]+)+)'
+            credential=re.compile(r'\b(?:доцент|профессор|ассистент|преподаватель|кандидат|доктор)\b|\b[кд]\. *[а-я]+\. *н\.|\b(?:доц|проф)\.',re.I)
+            for line in original:
+                seen_work |= bool(work.match(line))
+                if not seen_work and re.match(r'^факультет\b',line,re.I):
+                    exact.extend(re.split(r' +(?=кафедра\b|(?:курс|дисциплина) *[:：])',line,flags=re.I))
+                    continue
+                if found:=person.fullmatch(line):
+                    label,line=found.groups()
+                    exact.append(label)
+                    role_kind='reviewer' if label.casefold().startswith('проверил') else 'student'
+                    if not line:continue
+                if role_kind=='student' and (pair:=re.fullmatch(rf'({group}) ({explicit_name})',line)):
+                    exact.extend(pair.groups())
+                    continue
+                if role_kind=='reviewer' and (pair:=re.fullmatch(rf'(.+?) ({explicit_name})',line)) and credential.search(pair[1]):
+                    exact.extend(pair.groups())
+                    continue
+                exact.append(line)
+            if exact==after[1] and ' '.join(original)==' '.join(exact):
+                return before[0],after[0]
     return None
 
 def exact_assignment_line_split(a,b,pa,pb):
@@ -767,7 +1010,7 @@ def _lost_inherited_list_markers(a, b):
     return sum(((required - active) & bare).values())
 
 
-def compare(source, output):
+def compare(source, output, *, verified_caption_edits=None):
     a,b=source if isinstance(source,Package) else Package(source),output if isinstance(output,Package) else Package(output); issues=[]
     def issue(code, severity='review', **detail): issues.append(dict(code=code,severity=severity,**detail))
     lost = _lost_inherited_list_markers(a, b)
@@ -809,11 +1052,11 @@ def compare(source, output):
                     for run in children(n,W,'r')):
                 issue('protected_cover_requires_layout_review')
                 break
-    old_toc=contents_inventory(a);new_toc=contents_inventory(b)
+    old_toc=contents_inventory(a,stable_errors=True);new_toc=contents_inventory(b,stable_errors=True)
     if len(new_toc[0])>max(1,len(old_toc[0])) or (new_toc[1] and new_toc[2] and not (old_toc[1] and old_toc[2])):
         issue('duplicate_contents','error')
     if new_toc[3]:
-        if new_toc[3]!=old_toc[3]:issue('invalid_contents_target','error',count=len(new_toc[3]))
+        if Counter(new_toc[3])-Counter(old_toc[3]):issue('invalid_contents_target','error',count=len(new_toc[3]))
         else:issue('invalid_contents_target_preserved',count=len(new_toc[3]))
     if new_toc[1] and not new_toc[2]:issue('manual_contents_unverified')
     # A reproduced blank caption is not a confirmed scientific title. Read
@@ -836,6 +1079,11 @@ def compare(source, output):
     if unfilled:issue('table_title_unconfirmed',numbers=unfilled,count=len(unfilled))
     old_markers,new_markers=set(),set()
     old,new=tables(a,old_markers),tables(b,new_markers)
+    if old!=new:
+        trimmed_markers=set()
+        trimmed=tables(a,trimmed_markers,omit_proven_padding=True)
+        if trimmed==new and trimmed!=old:
+            old,old_markers=trimmed,trimmed_markers
     proven=set()
     if len(new)>len(old) and not old_markers and not new_markers:
         lossless=_headerless_proof(a,b,old,new)
@@ -847,6 +1095,8 @@ def compare(source, output):
     if [fingerprint(n) for n in a.document.getElementsByTagNameNS(M,'oMath')]!=[fingerprint(n) for n in b.document.getElementsByTagNameNS(M,'oMath')]: issue('omml_changed','error')
     label_changes=sum(x is not None and x!=y for x,y in zip(equation_labels(a),equation_labels(b)))
     if label_changes:issue('equation_label_changed',count=label_changes)
+    for code, numbers in duplicate_object_labels(b):
+        issue(code, numbers=numbers, count=len(numbers))
     drawing_match=drawing_ids(a)==drawing_ids(b)
     if not drawing_match: issue('drawing_identity_or_order_changed','error')
     old_links,new_links=external_hyperlinks(a),external_hyperlinks(b)
@@ -866,7 +1116,15 @@ def compare(source, output):
     if drawing_match:
         repeated_titles=exact_chart_title_captions(a,b)
         pb=[(i,s) for i,s in pb if i not in repeated_titles]
+    # Partial audit exclusion only for explicit, independently verified author
+    # edits to previously empty captions. Never exclude authored input text.
+    if verified_caption_edits:
+        blocks = children(body(b))
+        pb = [(i, s) for i, s in pb if i not in verified_caption_edits
+              or not paragraph_style(blocks[i]).endswith('FKTableCaption')
+              or visible_text(blocks[i]).strip() != verified_caption_edits[i][1]]
     pb=exact_assignment_line_split(a,b,pa,pb)
+    pa=exact_linked_heading_wraps(a,b,pa,pb)
     pa,pb,heading_changes=heading_number_controls(a,b,pa,pb)
     if heading_changes:issue('heading_identifier_changed',count=heading_changes)
     from .title import blank_title_prefix
@@ -875,7 +1133,7 @@ def compare(source, output):
     if (generated is not None and not find_cover(body(a)) and not protected_front(body(a))
             and not suspected_cover(body(a))):
         pb=[(i,s) for i,s in pb if i>generated]
-    cover=unchanged_cover_lines(a,b)
+    cover=unchanged_cover_lines(a,b) or exact_training_cover(a,b)
     if cover:
         pa=[(i,s) for i,s in pa if i>cover[0]]
         pb=[(i,s) for i,s in pb if i>cover[1]]
