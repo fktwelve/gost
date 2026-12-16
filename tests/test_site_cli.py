@@ -8,8 +8,8 @@ import unittest
 
 from docx import Document
 from docx.oxml.ns import qn
-from fkgost.cli import main
-from fkgost.web_export import format_site_docx
+from engine_py.fkgost.cli import main
+from engine_py.fkgost.web_export import format_site_docx
 
 PROFILE = Path(__file__).resolve().parents[1] / 'profiles/default.json'
 
