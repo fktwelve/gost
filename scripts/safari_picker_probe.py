@@ -6,6 +6,7 @@ The native dialog selects one synthetic file. Only a summary leaves the VM.
 """
 import argparse
 import hashlib
+from html import escape
 import json
 import os
 from pathlib import Path
@@ -109,6 +110,37 @@ final class PickerTests: XCTestCase {
             print("FKGOST_DOWNLOAD_PROMPT no-recognized-site-confirmation")
         }
         print("FKGOST_STAGE download-click")
+
+        safari.typeKey(.escape, modifierFlags: [])
+        safari.typeKey("l", modifierFlags: [.command])
+        safari.typeText(__PDF_PROBE__)
+        safari.typeKey(.return, modifierFlags: [])
+        let pdfReady = named(.staticText, "FKGOST PDF OFF READY")
+        XCTAssertTrue(pdfReady.waitForExistence(timeout: 20), "Safari PDF-off probe did not start")
+        // The secondary input is a same-origin QA fixture, not the product picker.
+        // It captures a real PDF selected in NSOpenPanel. The QA script independently
+        // verifies both change and drop on the unmodified product pages.
+        let pdfInput = named(.button, "Open synthetic PDF probe")
+        XCTAssertTrue(pdfInput.waitForExistence(timeout: 10), "No native PDF fixture picker")
+        pdfInput.click()
+        XCTAssertTrue(sheet.waitForExistence(timeout: 10), "No native PDF open panel")
+        safari.typeKey("g", modifierFlags: [.command, .shift])
+        Thread.sleep(forTimeInterval: 0.8)
+        safari.typeText(__PDF_FIXTURE__)
+        Thread.sleep(forTimeInterval: 0.9)
+        safari.typeKey(.return, modifierFlags: [])
+        Thread.sleep(forTimeInterval: 1.3)
+        if sheet.exists {
+            let open = sheet.buttons.matching(NSPredicate(
+                format: "title IN {'Choose', 'Open', 'Upload'} OR label IN {'Choose', 'Open', 'Upload'}"
+            )).firstMatch
+            XCTAssertTrue(open.waitForExistence(timeout: 5) && open.isEnabled, "Synthetic PDF not selectable")
+            open.click()
+        }
+        let pdfResult = named(.staticText, "FKGOST PDF OFF VERIFIED")
+        XCTAssertTrue(pdfResult.waitForExistence(timeout: 65), "No explicit Safari change/drop refusal: " +
+            safari.staticTexts.allElementsBoundByIndex.map { $0.label }.filter { $0.hasPrefix("FKGOST PDF OFF") }.joined(separator: "; "))
+        print("FKGOST_STAGE pdf-off-verified")
     }
 }
 '''
@@ -119,13 +151,17 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
-def create_project(base, source):
+def create_project(base, source, pdf, pdf_probe):
     """Build a throwaway macOS test host and one XCUITest with a shared scheme."""
-    require(re.fullmatch(r"/[a-zA-Z0-9._/-]+", str(source)), "Unsafe fixture path")
+    require(all(re.fullmatch(r"/[a-zA-Z0-9._/-]+", str(p)) for p in (source, pdf)), "Unsafe fixture path")
+    require(re.fullmatch(r"http://127\.0\.0\.1:[0-9]+/qa-pdf-off\.html", pdf_probe), "Unexpected QA probe URL")
     path = base / "Picker.xcodeproj"
     scheme = path / "xcshareddata/xcschemes"
     scheme.mkdir(parents=True)
-    (base / "PickerTests.swift").write_text(UI_TEST.replace("__FIXTURE__", json.dumps(str(source))))
+    (base / "PickerTests.swift").write_text(
+        UI_TEST.replace("__FIXTURE__", json.dumps(str(source)))
+               .replace("__PDF_FIXTURE__", json.dumps(str(pdf)))
+               .replace("__PDF_PROBE__", json.dumps(pdf_probe)))
     (base / "main.swift").write_text("import AppKit\nNSApplication.shared.run()\n")
     objects = {}
 
@@ -213,8 +249,16 @@ def shell(*args):
     return subprocess.check_output(args, text=True, timeout=30).strip()
 
 
-def serve(manifest):
-    """Serve only the immutable manifest bytes, never the temporary project or user files."""
+def serve(manifest, pdf):
+    """Serve immutable dist bytes plus an isolated QA page, never the temporary fixture."""
+    sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
+    filename = escape(pdf.name, quote=True)
+    qa = f"""<!doctype html><meta charset="utf-8"><title>Safari PDF-off check</title>
+      <p id="result" aria-live="polite">FKGOST PDF OFF WAITING</p>
+      <input id="fixture" type="file" accept=".pdf,application/pdf" disabled
+             data-filename="{filename}" data-sha="{sha}">
+      <button id="open-fixture" type="button" disabled>Open synthetic PDF probe</button>
+      <script type="module" src="/qa-pdf-off.mjs"></script>""".encode()
     assets = {}
     for rel, expected in manifest["files"].items():
         path = ROOT / "dist" / rel
@@ -222,6 +266,8 @@ def serve(manifest):
         data = path.read_bytes()
         require(hashlib.sha256(data).hexdigest() == expected, "Unexpected asset")
         assets["/gost/" + rel] = data
+    assets["/qa-pdf-off.html"] = qa
+    assets["/qa-pdf-off.mjs"] = (ROOT / "scripts" / "safari_pdf_off_probe.mjs").read_bytes()
     accesses = set()
 
     class Handler(BaseHTTPRequestHandler):
@@ -313,6 +359,7 @@ def main():
             "Unexpected candidate hashes")
     from scripts.pages_artifact import inventory, core_hash, assert_docx_only_artifact
     from tests.test_references import report
+    import fitz
 
     def pinned():
         require((inventory(ROOT / "dist") | {"core_sha256": core_hash()}) == manifest,
@@ -338,10 +385,16 @@ def main():
             return {p.name for p in downloads.iterdir()}
 
         existing_downloads = download_names()
-        project = create_project(base, source)
-        server, requests = serve(manifest)
+        pdf = source.with_name(source.stem + "-pdf-off.pdf")
+        with fitz.open() as control:
+            control.new_page()
+            pdf.write_bytes(control.tobytes(no_new_id=True))
+        pdf_sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
+        server, requests = serve(manifest, pdf)
         try:
-            url = "http://127.0.0.1:" + str(server.server_port) + "/gost/#pdf-demo"
+            origin = "http://127.0.0.1:" + str(server.server_port)
+            project = create_project(base, source, pdf, origin + "/qa-pdf-off.html")
+            url = origin + "/gost/#pdf-demo"
             subprocess.run(["/usr/bin/open", "-b", "com.apple.Safari", url], check=True, timeout=20)
             command = ["xcodebuild", "test", "-project", str(project), "-scheme", "Picker",
                        "-destination", "platform=macOS,arch=x86_64", "-derivedDataPath", str(base / "Build"),
@@ -352,12 +405,12 @@ def main():
             ui = subprocess.run(command, cwd=base, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, errors="replace", timeout=360)
             print(ui.stdout, end="", flush=True)
-            ui.check_returncode()
             stages = [line.strip().removeprefix("FKGOST_STAGE ")
                       for line in ui.stdout.splitlines()
                       if line.strip().startswith("FKGOST_STAGE ")]
-            require(stages == ["launch", "open-panel", "selected", "formatted", "download-click"],
-                    "Real picker stages missing, duplicated or out of order")
+            docx_stages = ["launch", "open-panel", "selected", "formatted", "download-click"]
+            require(stages[:len(docx_stages)] == docx_stages,
+                    "Real DOCX picker stages missing, duplicated or out of order")
             require("/gost/index.html" in requests and
                     any(p.endswith(".wasm") for p in requests) and
                     any(p.startswith("/gost/assets/worker-") for p in requests), "Missing Safari asset proof")
@@ -376,8 +429,13 @@ def main():
             require(actual.name in new_names, "Expected physical download not found among new entries")
             verify_download(source, actual)
             pinned()
-            summary = dict(scope="macOS Safari DOCX-only smoke, not release approval",
-                           status="HOLD", docx_smoke="PASS", pdf_refusal="NOT RUN", word_native="NOT RUN",
+            pdf_ok = (ui.returncode == 0 and stages == [*docx_stages, "pdf-off-verified"]
+                      and {"/qa-pdf-off.html", "/qa-pdf-off.mjs"} <= requests
+                      and hashlib.sha256(pdf.read_bytes()).hexdigest() == pdf_sha
+                      and not any(name.startswith(pdf.stem) for name in new_names))
+            summary = dict(scope="macOS Safari DOCX-only browser evidence, not release approval",
+                           status="PASS" if pdf_ok else "HOLD", docx_smoke="PASS",
+                           pdf_refusal="PASS" if pdf_ok else "HOLD", word_native="NOT RUN",
                            workflow_run_id=os.environ["GITHUB_RUN_ID"], attempt=os.environ["GITHUB_RUN_ATTEMPT"],
                            candidate_sha=candidate_sha, macOS=platform.mac_ver()[0],
                            safari=version, route="XCUIApplication/NSOpenPanel",
@@ -385,9 +443,14 @@ def main():
                            native_docx_picker=True, physical_download=True, semantic_cpython_parity=True,
                            native_stage_marks=stages,
                            independent_docx_validator=True,
+                           pdf_picker_route="native Safari fixture chooser → product change" if pdf_ok else None,
+                           pdf_drop_route="Safari DragEvent using the natively selected file" if pdf_ok else None,
+                           pdf_controls_off_and_filter_verified=pdf_ok,
+                           synthetic_pdf_sha256=pdf_sha,
                            output_sha256=hashlib.sha256(actual.read_bytes()).hexdigest())
             print(json.dumps(summary))
             (args.out / "docx-smoke.json").write_text(json.dumps(summary, indent=2) + "\n")
+            require(pdf_ok, "Native DOCX passed; explicit Safari PDF-off proof is incomplete")
         finally:
             server.shutdown()
             server.server_close()

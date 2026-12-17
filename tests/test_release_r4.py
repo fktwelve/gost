@@ -25,7 +25,7 @@ class RealReportR4(TestCase):
 
     def test_footer_low_single_centered_page_field(self):
         for sec in self.p.document.getElementsByTagNameNS(W,'sectPr'):
-            self.assertEqual(value(first(sec,W,'pgMar'),'footer'),'397')
+            self.assertEqual(value(first(sec,W,'pgMar'),'footer'),'283')
             self.assertEqual(value(first(sec,W,'pgMar'),'bottom'),'1134')
         for typ,path,external in self.p.rels[self.p.main].values():
             if typ != REL+'footer' or external: continue

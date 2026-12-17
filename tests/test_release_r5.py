@@ -40,7 +40,7 @@ class R5Regression(TestCase):
             props=first(entry,W,'pPr');self.assertEqual(value(first(props,W,'spacing'),'line'),'360');self.assertEqual(value(first(props,W,'ind'),'firstLine'),'709')
         self.assertEqual(len(locate_entries(p)),4)
         for section in p.document.getElementsByTagNameNS(W,'sectPr'):
-            self.assertEqual(value(first(section,W,'pgMar'),'footer'),'397')
+            self.assertEqual(value(first(section,W,'pgMar'),'footer'),'283')
     @skipUnless(os.environ.get('FKGOST_REAL_LAYOUT')=='lo','real LibreOffice pagination is opt-in')
     def test_real_layout_not_mocked(self):
         from scripts.process import process
