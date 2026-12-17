@@ -31,7 +31,9 @@ test('format and download locally with CPython parity', async ({ page, baseURL }
   await page.getByLabel('Исходный документ').setInputFiles(input);
 
   const link = page.getByRole('link', { name: 'Скачать DOCX' });
-  await expect(link).toBeVisible({ timeout: 20_000 });
+  // Firefox in the 2-core CI can initialize Pyodide under parallel load
+  // slower than 20 s; keep this below the product's 90 s watchdog.
+  await expect(link).toBeVisible({ timeout: 60_000 });
   const resultPromise = page.waitForEvent('download');
   await link.click();
   const result = await resultPromise;

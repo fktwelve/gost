@@ -61,6 +61,7 @@ const changeCodes = new Set([
   'bibliography_heading_canonicalized', 'bibliography_heading_prefix_removed',
   'caption_canonicalized', 'equation_label_canonicalized', 'heading_case_normalized',
   'heading_canonicalized', 'redundant_page_break_removed', 'object_break_removed',
+  'heading_numbering_renumbered_review',
 ]);
 
 function ResultDetails({ notices }: { notices: string[] }) {

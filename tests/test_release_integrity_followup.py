@@ -59,3 +59,52 @@ class IntegrityFollowup(unittest.TestCase):
         a=analyze(src); found={b['preview']:b['kind'] for b in a['blocks']}
         for name in ('Метод первый','Метод второй','Вариант первый','Вариант второй'):self.assertEqual(found[name],'heading',a)
         for name in ('Пояснение','Не глава'):self.assertEqual(found[name],'candidate_heading',a)
+
+    def test_inferred_chapter_and_object_subheadings_get_consistent_numbers(self):
+        from engine_py.fkgost.analyze import analyze
+        from engine_py.fkgost.web_export import format_site_docx
+        from engine_py.fkgost.opc import Package, W, children, first
+        from engine_py.fkgost.analyze import visible_text, paragraph_style
+        from pathlib import Path
+        import re
+        import json
+
+        d = Document()
+        p = d.add_paragraph('Постановка задачи'); p.alignment = 1; p.runs[0].bold = True
+        p.paragraph_format.page_break_before = True
+        d.add_paragraph('Текст постановки задачи.')
+        p = d.add_paragraph('Исходные данные'); p.alignment = 1; p.runs[0].bold = True
+        table = d.add_table(rows=2, cols=2)
+        table.cell(0, 0).text = 'Параметр'; table.cell(0, 1).text = 'Значение'
+        table.cell(1, 0).text = 'Давление'; table.cell(1, 1).text = '1,25'
+        p = d.add_paragraph('Уравнения движения'); p.alignment = 1; p.runs[0].bold = True
+        eq = d.add_paragraph()
+        math = OxmlElement('m:oMath'); math.append(OxmlElement('m:r')); eq._p.append(math)
+        d.add_paragraph('Пояснение после формулы.')
+        d.add_heading('1. Задача Сода', 1); d.add_paragraph('Текст первой главы.')
+        d.add_heading('2. Задача Лакса', 1); d.add_paragraph('Текст второй главы.')
+        buf = io.BytesIO(); d.save(buf); source = buf.getvalue()
+
+        blocks = analyze(source)['blocks']
+        kinds = {b['preview']: (b['kind'], b['level']) for b in blocks}
+        self.assertEqual(kinds['Постановка задачи'], ('heading', 1))
+        self.assertEqual(kinds['Исходные данные'], ('heading', 2))
+        self.assertEqual(kinds['Уравнения движения'], ('heading', 2))
+
+        profile = json.loads((Path(__file__).parents[1] / 'profiles' / 'default.json').read_text())
+        result = format_site_docx(source, profile)
+        package = Package(result['bytes'])
+        body = first(package.document.documentElement, W, 'body')
+        toc = [' '.join(visible_text(n).split()) for n in children(body, W, 'p')
+               if paragraph_style(n).startswith('TOC')]
+        self.assertEqual([re.sub(r'\s+\d+$', '', row) for row in toc[:5]],
+                         ['1. Постановка задачи', '1.1. Исходные данные',
+                          '1.2. Уравнения движения', '2. Задача Сода', '3. Задача Лакса'])
+        headings = {}
+        for n in children(body, W, 'p'):
+            style = paragraph_style(n)
+            if style.endswith(('Heading1', 'Heading2')):
+                headings[visible_text(n).strip()] = style
+        self.assertTrue(headings['Задача Сода'].endswith('Heading1'))
+        self.assertTrue(headings['Задача Лакса'].endswith('Heading1'))
+        self.assertEqual(format_site_docx(result['bytes'], profile)['bytes'], result['bytes'])

@@ -299,6 +299,29 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
     blocks = children(body)
     heading_num = None
     heading_sequence = [0] * 9
+    # When a previously unnumbered visual chapter is inferred before an
+    # ordinary 1..N heading sequence, numbering the new chapter makes the
+    # old literal numbers stale. Renumber only a strictly consecutive simple
+    # series; gaps and nonstandard identifiers stay preserved for review.
+    inferred_chapter = False
+    simple_h1 = []
+    for block in analysis["blocks"]:
+        override = (overrides or {}).get(str(block["id"]), {})
+        role = override.get("kind", block["kind"])
+        level = override.get("level", block["level"]) or 1
+        if role != "heading" or level != 1:
+            continue
+        node = blocks[block["id"]]
+        if (node.namespaceURI, node.localName) != (W, "p"):
+            continue
+        match = re.match(r"^\s*(\d{1,3})[.)]?\s+(?=\S)", text(node))
+        if match:
+            simple_h1.append(int(match[1]))
+        elif "visual_plus_chapter_and_explicit_page_break" in block.get("evidence", []):
+            inferred_chapter = True
+    renumber_inferred_chapter = bool(
+        inferred_chapter and simple_h1
+        and simple_h1 == list(range(1, len(simple_h1) + 1)))
     for block in analysis["blocks"]:
         node = blocks[block["id"]]
         override = (overrides or {}).get(str(block["id"]), {})
@@ -320,7 +343,18 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             # Gaps / unusual hierarchy may be intentional cross-reference IDs.
             local_step = bool(prefix and generated and level==2 and "local_solution_step" in block.get("evidence", [])
                               and re.fullmatch(r'\s*\d{1,2}\)\s+',prefix[1]) and prefix[2]==generated.split('.')[-1])
-            literal_number = prefix and ((prefix[2]!=generated and not local_step) or not strip_simple_prefix(node,prefix[1]))
+            literal_number = False
+            if prefix:
+                mismatch = prefix[2] != generated and not local_step
+                if mismatch:
+                    if (renumber_inferred_chapter
+                            and re.fullmatch(r'\s*\d{1,3}[.)]?\s+', prefix[1])
+                            and strip_simple_prefix(node, prefix[1])):
+                        package.warnings.append("heading_numbering_renumbered_review")
+                    else:
+                        literal_number = True
+                elif not strip_simple_prefix(node, prefix[1]):
+                    literal_number = True
             for run in children(node, W, "r"):
                 remove(run, "lastRenderedPageBreak")
             if literal_number:

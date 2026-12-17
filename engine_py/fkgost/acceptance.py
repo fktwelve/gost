@@ -617,7 +617,12 @@ def heading_number_controls(a, b, pa, pb):
         (i,original), (j,observed)=src[0],dst[0]
         if original==observed or (i in local_steps and observed and '.' in observed and observed.rsplit('.',1)[1]==original):
             source_equivalent[i]=label;target_equivalent[j]=label
-        else:changed+=1
+        else:
+            # The same heading text was paired uniquely. Its number changed,
+            # which is reported below as heading_identifier_changed; do not
+            # also count the number as missing/added prose in this paragraph.
+            changed+=1
+            source_equivalent[i]=label;target_equivalent[j]=label
     return ([(i,source_equivalent.get(i,s)) for i,s in pa],
             [(i,target_equivalent.get(i,s)) for i,s in pb],changed)
 
@@ -731,7 +736,7 @@ def exact_training_cover(a,b):
 def unchanged_cover_lines(a,b):
     """Prove exact text preservation through explicitly labeled cover splits."""
     city=re.compile(r'^москва(?:\s*[,–-])?\s+(?:19|20|21)\d{2}(?:\s*г\.?)?$',re.I)
-    work=re.compile(r'^(?:отч[её]т\b|(?:расч[её]тно[-–]графическая|курсовая|лабораторная|контрольная|практическая) работа|домашнее задание|расч[её]тная работа)',re.I)
+    work=re.compile(r'^(?:отч[её]т\b|(?:расч[её]тно[-–]графическая|курсовая|лабораторная|контрольная|практическая) работа|домашнее задание|расч[её]тное задание|расч[её]тная работа)',re.I)
     protected=('drawing','object','ins','del','sectPr','fldChar','fldSimple','hyperlink','sdt','footnoteReference','commentRangeStart')
     def cover(pkg,split):
         lines=[];has_work=False;had_break=False
@@ -757,7 +762,7 @@ def unchanged_cover_lines(a,b):
         # The user-approved full name is allowed only for a proved Gubkin
         # opening and exact canonical output. Independently compare every
         # remaining word, including names, credentials and actual discipline.
-        from .cover_contract import GUBKIN_LINES, MINISTRY_LINES, _GUBKIN_ID
+        from .cover_contract import GUBKIN_LINES, MINISTRY_LINES, _GUBKIN_ID, academic_sentence_case
         old,new=before[1],after[1]
         approved=(*MINISTRY_LINES,*GUBKIN_LINES)
         if tuple(new[:len(approved)])==approved:
@@ -776,9 +781,10 @@ def unchanged_cover_lines(a,b):
                             line=re.sub(r'(?:^| )курс(?: обучения)?(?: *[:：–—-] *| )'
                                         r'(?:[1-6](?: *[-–](?:й|ый|ой|ий))?|I{1,3}|IV|VI?)'
                                         r'(?: +курса?| *\(курс обучения\))?\.?$', '',line,flags=re.I)
+                        line=academic_sentence_case(line)
                         parts.append(re.sub(r'^домашнее задание\b','Домашнее задание',line,flags=re.I))
                     original=' '.join(' '.join(parts).split())
-                    revised=' '.join(new[len(approved):])
+                    revised=' '.join(' '.join(academic_sentence_case(line) for line in new[len(approved):]).split())
                     student_name=(r'(?:[А-ЯЁ][а-яё-]+ [А-ЯЁ]\. *[А-ЯЁ]\.'
                                   r'|[А-ЯЁ]\. *[А-ЯЁ]\. [А-ЯЁ][а-яё-]+'
                                   r'|[А-ЯЁ][а-яё-]+(?: [А-ЯЁ][а-яё-]+){2})')

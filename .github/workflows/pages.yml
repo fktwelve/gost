@@ -33,7 +33,7 @@ jobs:
   validate:
     if: github.event_name != 'push' || github.ref != 'refs/heads/review/safari-xcuitest-9098709'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     outputs:
       docx_writer_proof_sha256: ${{ steps.docx_gate.outputs.writer_proof_sha256 }}
     env:

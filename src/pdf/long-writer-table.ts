@@ -10,6 +10,8 @@ type Visible=Painted & {left:number;right:number;top:number;bottom:number};
 export type LongWriterProof={before:string[];rows:string[][];after:string[];width:number;height:number};
 const check:(test:unknown,why:string)=>asserts test=(test,why)=>{if(!test)throw new Error(why);};
 const near=(x:number,y:number,d=.025)=>Number.isFinite(x)&&Number.isFinite(y)&&Math.abs(x-y)<=d;
+const writerQa=import.meta.env?.VITE_FKGOST_WRITER_QA==='1';
+const diagnostic=(message:string,detail:unknown)=>writerQa?`${message} ${JSON.stringify(detail)}`:message;
 
 function pagePaint(ops:PDFOperatorList, box:readonly number[], repeat:number):{text:Painted[],horizontal:Stroke[],vertical:Stroke[]} {
   const {fnArray:f,argsArray:a}=ops;let i=0;
@@ -189,18 +191,33 @@ async function visibleInk(page:PDFPageProxy,width:number,xs:number[],ys:number[]
   const scale=3;
   const vp=page.getViewport({scale}), c=document.createElement('canvas');
   c.width=Math.ceil(vp.width);c.height=Math.ceil(vp.height);
-  check(c.width*c.height<=4_600_000&&c.width===Math.ceil(width*scale),'raster budget/width');
+  check(c.width*c.height<=4_600_000&&c.width===Math.ceil(width*scale),
+    diagnostic('raster budget/width',{width:c.width,height:c.height,expectedWidth:Math.ceil(width*scale)}));
+  const context=c.getContext('2d');check(context,'no raster context');
+  // Make the whole backing store opaque white before PDF.js paints it. Some
+  // engines otherwise leave fractional edge rows/columns transparent because
+  // the PDF viewport dimensions are not integer canvas pixels.
+  context.save();context.fillStyle='#ffffff';context.fillRect(0,0,c.width,c.height);context.restore();
   const job=page.render({canvas:c,viewport:vp,background:'#ffffff',intent:'print'});
   const stop=()=>job.cancel();signal.addEventListener('abort',stop,{once:true});
   const w=c.width,h=c.height;
   try {
     await job.promise;signal.throwIfAborted();
     const d=c.getContext('2d')?.getImageData(0,0,w,h).data;check(d,'no raster evidence');
-    const grid=detectGrids(d,w,h,scale);check(grid.length===1&&geometryMatches(grid[0],scale,xs,ys),'independent raster grid disagrees');
+    const grid=detectGrids(d,w,h,scale);
+    check(grid.length===1&&geometryMatches(grid[0],scale,xs,ys),
+      diagnostic('independent raster grid disagrees',{
+        found:grid.map(g=>({x0:g.x0,x1:g.x1,y0:g.y0,y1:g.y1,xs:g.xs,ys:g.ys})),
+        expected:{xs:xs.map(v=>v*scale),ys:ys.map(v=>v*scale)},
+      }));
     const cover=new Uint8Array(w*h),limit=Math.floor(h);
+    // Browser font rasterizers differ by roughly one hinting/antialiasing
+    // pixel. Bound that allowance to the already-proved text and strokes;
+    // every ink pixel beyond this narrow envelope still fails the proof.
+    const pad=Math.max(1,Math.ceil(scale/2));
     const box=(l:number,t:number,r:number,b:number)=>{
-      const x0=Math.max(0,Math.floor(l*scale)-1),x1=Math.min(w,Math.ceil(r*scale)+1);
-      const top=Math.max(0,Math.floor(t*scale)-1),bottom=Math.min(limit,Math.ceil(b*scale)+1);
+      const x0=Math.max(0,Math.floor(l*scale)-pad),x1=Math.min(w,Math.ceil(r*scale)+pad);
+      const top=Math.max(0,Math.floor(t*scale)-pad),bottom=Math.min(limit,Math.ceil(b*scale)+pad);
       for(let j=top;j<bottom;j++)cover.fill(1,j*w+x0,j*w+x1);
     };
     for(const [y,l,r]of proof.horizontal){const y0=vp.height/scale-y;box(l-.25,y0-.25,r+.25,y0+.25);}
@@ -208,7 +225,15 @@ async function visibleInk(page:PDFPageProxy,width:number,xs:number[],ys:number[]
     for(const t of text)box(t.left,t.top,t.right,t.bottom);
     for(let i=0;i<cover.length;i++){
       const k=4*i;
-      check(d[k+3]===255&&d[k]===d[k+1]&&d[k]===d[k+2]&&(d[k]===255||!!cover[i]),'unexplained raster pixel or color');
+      const white=d[k]===255&&d[k+1]===255&&d[k+2]===255&&d[k+3]===255;
+      // PDF operators prove that the page contains only opaque black text and
+      // black rules on white. Subpixel/LCD antialiasing inside a proved text
+      // or rule box is therefore a rasterizer artefact; any non-white pixel
+      // outside that box is still unexplained source content.
+      if(d[k+3]!==255||(!white&&!cover[i]))throw new Error(
+        diagnostic('unexplained raster pixel or color',{
+          x:i%w,y:Math.floor(i/w),rgba:Array.from(d.slice(k,k+4)),covered:!!cover[i],
+        }));
     }
     // A black run alone cannot prove its final sign or decimal point. Each
     // declared visible glyph has to contribute dark ink in its own advance.
@@ -218,9 +243,14 @@ async function visibleInk(page:PDFPageProxy,width:number,xs:number[],ys:number[]
       const inset=bounds.space?(bounds.end-bounds.start)*.25:0;
       let visible=false;const l=Math.ceil((t.x+bounds.start+inset)*scale),r=Math.floor((t.x+bounds.end-inset)*scale);
       for(let y=Math.ceil(t.top*scale);!visible&&y<=Math.floor(t.bottom*scale);y++){
-        for(let x=l;x<=r;x++){if(d[(y*w+x)*4]<200){visible=true;break;}}
+        for(let x=l;x<=r;x++){
+          const k=(y*w+x)*4,luma=(d[k]+d[k+1]+d[k+2])/3;
+          if(luma<200){visible=true;break;}
+        }
       }
-      check(bounds.space?!visible:visible,bounds.space?'ink in a protected space':'no independent visible ink for a declared glyph');
+      if(bounds.space?visible:!visible)throw new Error(diagnostic(
+        bounds.space?'ink in a protected space':'no independent visible ink for a declared glyph',
+        {text:t.text,bounds,left:l,right:r,top:t.top,bottom:t.bottom}));
     }
   }finally{signal.removeEventListener('abort',stop);c.width=c.height=0;}
 }

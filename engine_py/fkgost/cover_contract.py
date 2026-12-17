@@ -355,6 +355,8 @@ def preserve_cover_lines(pkg,profile,blocks,city,web_title=False):
             else:
                 isrole=bool(ROLE.match(line));academic=bool(ACADEMIC_LINE.match(line))
                 iswork=bool(re.match(r'^(?:отч[её]т\b|(?:расч[её]тно[-–]графическая|курсовая|лабораторная|практическая|контрольная) работа|домашнее задание|расч[её]тное задание)',line,re.I))
+                if compact and (FACULTY_LINE.match(line) or DEPARTMENT_LINE.match(line)):
+                    line=academic_sentence_case(line)
                 before=0;bold=False
                 if isrole or seen_people or re.match(r'^(?:студент|группа|гр\.)',line,re.I):
                     if seen_people and prior is not None and paragraph_style(prior)=='FKTitleBlank':
@@ -515,7 +517,19 @@ _SHORT_GUBKIN = re.compile(
     r'^ргу нефти и газа(?: \(ниу\))? (?:имени|им\.) и\.\s*м\.\s*губкина[»"]?$', re.I)
 _WORK = re.compile(
     r'^(?:домашнее задание|отч[её]т|(?:расч[её]тно[-–]графическая|курсовая|'
-    r'лабораторная|контрольная|практическая) работа)\b',re.I)
+    r'лабораторная|контрольная|практическая) работа|расч[её]тное задание)\b',re.I)
+
+
+def academic_sentence_case(line):
+    """Use ordinary text for an explicit faculty/department label.
+
+    The approved cover keeps all caps only for the ministry and university.
+    Only apply this to a wholly uppercase labelled line, so already-authored
+    mixed case and abbreviations are never rewritten.
+    """
+    if re.match(r'^(?:факультет|кафедра)\b', line, re.I) and line.isupper():
+        return line[:1] + line[1:].lower()
+    return line
 
 
 def _first_footer_city(pkg):

@@ -329,8 +329,19 @@ def repeated_display_roles(blocks, roles, structure, start):
         if i - 1 in ends:
             chapter = None
         kind, level, _ = kinds[i]
+        break_flag = first(first(blocks[i], W, 'pPr'), W, 'pageBreakBefore')
+        page_break = bool(break_flag is not None
+                          and break_flag.getAttributeNS(W, 'val') not in {'0', 'false', 'off'})
         if kind == 'heading' and level == 1:
             chapter = i
+        elif kind == 'display_heading' and page_break and chapter is None:
+            # A centred bold title at the very start of the body with an
+            # explicit page break is promoted to chapter 1 in the final pass.
+            # Treat it as the chapter boundary here so the following object
+            # headings can be corroborated as its sibling subsections.
+            nxt = following(i)
+            if nxt is not None and kinds[nxt][0] != 'table':
+                chapter = i
         elif kind in ('unnumbered_heading', 'appendix', 'section', 'toc'):
             chapter = None
         if chapter is None or kind != 'display_heading':
@@ -351,9 +362,13 @@ def repeated_display_roles(blocks, roles, structure, start):
             k = following(j)
             if match and k is not None and kinds[k][0] == 'table':
                 groups.setdefault((chapter, 'table'), []).append((i, label, match[1]))
+        elif kinds[j][0] in {'table', 'math'}:
+            groups.setdefault((chapter, 'object'), []).append((i, label, None))
     result = {}
-    for group in groups.values():
-        if len(group) >= 2 and len({label for _, label, _ in group}) == len(group) and len({ident for _, _, ident in group}) == len(group):
+    for key, group in groups.items():
+        if (len(group) >= 2 and len({label for _, label, _ in group}) == len(group)
+                and (key[1] == 'object'
+                     or len({ident for _, _, ident in group}) == len(group))):
             result.update({i: ('heading', 2, .95) for i, _, _ in group})
     return result
 
@@ -395,10 +410,18 @@ def analyze_package(package):
             role, level, confidence = "heading", 2, 0.9
         elif role == "display_heading":
             next_block = blocks_in_document[index + 1] if index + 1 < len(blocks_in_document) else None
-            if next_block is not None and (next_block.namespaceURI, next_block.localName) == (W, "tbl"):
-                role, level = "table_label", None
-            elif chapter and first(first(node,W,'pPr'),W,'pageBreakBefore') is not None and first(first(node,W,'pPr'),W,'pageBreakBefore').getAttributeNS(W,'val') not in ('0','false','off'):
+            break_flag = first(first(node, W, 'pPr'), W, 'pageBreakBefore')
+            page_break = bool(break_flag is not None
+                              and break_flag.getAttributeNS(W, 'val') not in ('0', 'false', 'off'))
+            next_is_table = bool(next_block is not None
+                                 and (next_block.namespaceURI, next_block.localName) == (W, "tbl"))
+            if not chapter and page_break and not next_is_table:
+                role, level, confidence = "heading", 1, 0.9
+                chapter = True
+            elif chapter and page_break:
                 role, level, confidence = "heading", 2, 0.85
+            elif next_is_table:
+                role, level = "table_label", None
             else:
                 role, level, confidence = "candidate_heading", None, 0.45
         initial, _, _ = classify(node, roles)

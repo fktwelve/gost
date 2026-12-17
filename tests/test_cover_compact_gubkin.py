@@ -54,6 +54,32 @@ class CompactGubkinCover(TestCase):
             self.assertEqual(value(first(pp,W,'spacing'),'line'),'240' if index in (7,10) else '360')
         self.assertEqual(format_site_docx(output,PROFILE)['bytes'],output)
 
+    def test_calculation_task_canonical_header_and_ordinary_academic_case(self):
+        source=Document()
+        for row in ('МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ РФ',
+                    'РОССИЙСКИЙ ГОСУДАРСТВЕННЫЙ УНИВЕРСИТЕТ НЕФТИ И ГАЗА',
+                    '(НАЦИОНАЛЬНЫЙ ИССЛЕДОВАТЕЛЬСКИЙ УНИВЕРСИТЕТ) ИМЕНИ И.М. ГУБКИНА',
+                    'ФАКУЛЬТЕТ РАЗРАБОТКИ НЕФТЯНЫХ И ГАЗОВЫХ МЕСТОРОЖДЕНИЙ',
+                    'КАФЕДРА НЕФТЕГАЗОВОЙ И ПОДЗЕМНОЙ ГИДРОМЕХАНИКИ',
+                    'Расчетное задание на тему:','Проверка точности',
+                    'Студент группы РФ-23-09','Иванов И.И.',
+                    'Проверил:','Доцент','Петров П.П.','Москва, 2026'):
+            source.add_paragraph(row)
+        source.add_heading('Введение',1)
+        source.add_paragraph('Исходные значения.')
+        source.add_heading('Выводы',1)
+        source.add_paragraph('Расчёт выполнен.')
+        raw=BytesIO();source.save(raw)
+        result=format_site_docx(raw.getvalue(),PROFILE)
+        package=Package(result['bytes']);body=first(package.document.documentElement,W,'body')
+        index,_=find_cover(body);rows=[visible_text(n) for n in children(body)[:index+1]]
+        self.assertEqual(rows[:7],[*MINISTRY_LINES,*GUBKIN_LINES])
+        self.assertIn('Факультет разработки нефтяных и газовых месторождений',rows)
+        self.assertIn('Кафедра нефтегазовой и подземной гидромеханики',rows)
+        self.assertNotIn('source_tokens_missing_or_rewritten',
+                         [issue['code'] for issue in result['independent_acceptance']['issues']])
+        self.assertEqual(format_site_docx(result['bytes'],PROFILE)['bytes'],result['bytes'])
+
     def test_explicit_discipline_preserved_numeric_year_omitted_and_body_kept(self):
         for institution in ('РГУ нефти и газа (НИУ) имени И. М. Губкина','Институт технических измерений'):
             with self.subTest(institution=institution):

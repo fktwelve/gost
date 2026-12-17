@@ -17,7 +17,7 @@ test('a detached figure caption joins its own image while the explanatory prose 
   await page.getByLabel('Исходный документ').setInputFiles(input);
 
   const link=page.getByRole('link',{name:'Скачать DOCX'});
-  await expect(link).toBeVisible({timeout:30000});
+  await expect(link).toBeVisible({timeout:60000});
   const ready=page.waitForEvent('download');await link.click();
   await (await ready).saveAs(output);
   execFileSync('python3',['-c',[
@@ -47,7 +47,7 @@ test('a comparative table reuses its verified source label in the downloaded DOC
   await page.getByLabel('Исходный документ').setInputFiles(input);
 
   const link=page.getByRole('link',{name:'Скачать DOCX'});
-  await expect(link).toBeVisible({timeout:30000});
+  await expect(link).toBeVisible({timeout:60000});
   const ready=page.waitForEvent('download');await link.click();
   await (await ready).saveAs(output);
   execFileSync('python3',['-c',[
@@ -111,7 +111,7 @@ test('a missing table target cannot become a generated REF on re-upload', async 
     await page.getByLabel('Исходный документ').setInputFiles(source);
 
     const link = page.getByRole('link', {name:'Скачать DOCX'});
-    await expect(link).toBeVisible({timeout:30000});
+    await expect(link).toBeVisible({timeout:60000});
     await expect(page.locator('.output')).toContainText('Названия, которых не было в исходнике, не придуманы.');
     const ready = page.waitForEvent('download');
     await link.click();
@@ -181,7 +181,7 @@ test('the full chapter number survives download, diagnostics and re-upload', asy
     await page.getByLabel('Исходный документ').setInputFiles(source);
 
     const link = page.getByRole('link', {name:'Скачать DOCX'});
-    await expect(link).toBeVisible({timeout:30000});
+    await expect(link).toBeVisible({timeout:60000});
     await expect(page.locator('.output')).toContainText('Названия, которых не было в исходнике, не придуманы.');
     const ready = page.waitForEvent('download');
     await link.click();

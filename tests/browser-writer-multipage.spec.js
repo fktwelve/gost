@@ -73,6 +73,8 @@ test('classic Writer continuation requires one global table and all visibly prov
   }catch(error){
     if(diagnostics){
       try{
+        if(writerDiagnostics.length)
+          console.error('WRITER_MULTI_HOLD_DIAGNOSTICS',JSON.stringify(writerDiagnostics));
         // Only this test's synthesized input may be copied, never a user upload.
         const fixture=join(dir,'normal.pdf');
         if(existsSync(fixture))
