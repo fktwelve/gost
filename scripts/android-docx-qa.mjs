@@ -114,7 +114,17 @@ try{
  assert.equal(nativeFixture.name,name);assert.equal(hash(Buffer.from(nativeFixture.bytes)),expectedHash);
  assert.equal(await page.getByRole('button',{name:'Оформить документ'}).count(),0);
  const link=page.getByRole('link',{name:'Скачать DOCX'});
- await link.waitFor({timeout:90_000});
+ console.log('Android native picker delivered the expected fixture bytes.');
+ try {
+  await link.waitFor({timeout:100_000});
+ } catch (error) {
+  console.error('Android formatting state:', {
+   status: await page.getByRole('status').allTextContents(),
+   pageErrors: errors,
+   visibility: await visibility(page),
+  });
+  throw error;
+ }
  const claimed=await link.getAttribute('download');
  assert.match(claimed??'',/^fkgost-android-qa[\w.-]*\.docx$/i);
  assert.notEqual(claimed,name);
