@@ -151,7 +151,9 @@ def format_docx(source, profile, options=None, recognition=None, package=None, *
 
     if options.get("legacy_title_placeholders",False):expected.update(normalize_institution(package))
     format_existing_cover(package, ids)
-    cover = add_blank_title(package, ids) if options.get("blank_title") else add_title(package, ids, options.get("title"))
+    web_contents = options.get("web_title_contract", False) and options.get("toc", True)
+    cover = (add_blank_title(package, ids, page_break=not web_contents) if options.get("blank_title")
+             else add_title(package, ids, options.get("title")))
     if options.get("title_year"):
         change = update_title_year(package, options["title_year"])
         if change:
@@ -165,7 +167,8 @@ def format_docx(source, profile, options=None, recognition=None, package=None, *
         if type(depth) is not int or depth not in {2, 3}:
             raise PackageError("Допустимая глубина содержания: 2 или 3 уровня.")
         header_changes = {}
-        rebuilt_toc = add_toc(package, ids, depth, header_changes=header_changes, native_cache=native_cache)
+        rebuilt_toc = add_toc(package, ids, depth, header_changes=header_changes, native_cache=native_cache,
+                              show_empty_header=web_contents)
         expected.update(header_changes)
     else:
         request_update(package)

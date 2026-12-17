@@ -31,7 +31,7 @@ def norm(s):
 def heading_key(s):
     # Audit-approved exact label equivalence, separate from formatter logic.
     v = norm(s).rstrip('.:')
-    if re.fullmatch(r'(?:\d{1,3}[.)]?\s+)?(?:список (?:литературы|(?:использованной|используемой) литературы|(?:использованных |используемых )?источников(?: и литературы)?)|библиографический список)',v):
+    if re.fullmatch(r'(?:\d{1,3}[.)]?\s+)?(?:список (?:литературы|(?:использованной|используемой) литературы|(?:использованных |используемых )?источников(?: и литературы)?|нормативных документов)|библиографический список|(?:использованная )?литература|(?:использованные )?источники)',v):
         return 'список литературы'
     return norm(s)
 
@@ -877,9 +877,10 @@ def unchanged_cover_lines(a,b):
             body_at=next((i for i,line in enumerate(old) if re.match(
                 r'^(?:факультет|кафедра|курс|дисциплина|вариант)\b',line,re.I)),None)
             if body_at is not None:
-                ministry_rows=2 if tuple(x.upper() for x in old[:2])==MINISTRY_LINES else (
-                    1 if re.fullmatch(r'(?:министерство науки и высшего образования (?:российской федерации|рф)|минобрнауки (?:россии|рф))',old[0],re.I) else 0)
-                if ministry_rows and _GUBKIN_ID.fullmatch(' '.join(old[ministry_rows:body_at])):
+                header = re.fullmatch(
+                    r'(?:министерство науки и высшего образования (?:российской федерации|рф)|'
+                    r'минобрнауки (?:россии|рф)) (.+)', ' '.join(old[:body_at]), re.I)
+                if header and _GUBKIN_ID.fullmatch(header[1]):
                     parts=[]; seen_work=False
                     for line in old[body_at:]:
                         seen_work |= bool(work.match(line))
@@ -972,6 +973,40 @@ def unchanged_cover_lines(a,b):
             if exact==after[1] and ' '.join(original)==' '.join(exact):
                 return before[0],after[0]
     return None
+
+
+def approved_ministry_header(a, b, pa, pb):
+    from .analyze import find_cover, protected_front, suspected_cover
+    from .cover_contract import MINISTRY_LINES, _MINISTRY_LABEL
+
+    def opening(pkg):
+        rows = []
+        for i, node in enumerate(children(body(pkg))[:12]):
+            if node.localName in ('bookmarkStart', 'bookmarkEnd'):
+                continue
+            if node.localName != 'p':
+                break
+            label = ' '.join(visible_text(node).split())
+            if label:
+                rows.append((i, label))
+                if len(rows) == 2:
+                    break
+        return rows
+
+    final = opening(b)
+    if tuple(label for _, label in final) != MINISTRY_LINES:
+        return pa, pb
+    original = opening(a)
+    old_ids = set()
+    if original and _MINISTRY_LABEL.fullmatch(original[0][1]):
+        old_ids.add(original[0][0])
+        if len(original) == 2 and norm(original[1][1]) == norm(MINISTRY_LINES[1]):
+            old_ids.add(original[1][0])
+    front = body(a)
+    if not (old_ids or find_cover(front) or protected_front(front) or suspected_cover(front)):
+        return pa, pb
+    new_ids = {i for i, _ in final}
+    return [(i, s) for i, s in pa if i not in old_ids], [(i, s) for i, s in pb if i not in new_ids]
 
 def exact_assignment_line_split(a,b,pa,pb):
     """Align the same assignment prose only when its explicit bold label split."""
@@ -1252,6 +1287,8 @@ def compare(source, output, *, verified_caption_edits=None):
     if cover:
         pa=[(i,s) for i,s in pa if i>cover[0]]
         pb=[(i,s) for i,s in pb if i>cover[1]]
+    else:
+        pa,pb=approved_ministry_header(a,b,pa,pb)
     proved_relocations=0
     legacy_order_diff=[s for _,s in pa]!=[s for _,s in pb]
     if legacy_order_diff and drawing_match and old==new:

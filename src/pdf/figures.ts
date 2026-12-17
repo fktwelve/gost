@@ -7,7 +7,7 @@ import type { PDFOperatorList, PDFPageProxy, TextItem } from 'pdfjs-dist/types/s
 type Matrix = { x: number; y: number; width: number; height: number };
 type Placement = Matrix & { id: string; px: number; py: number };
 type Pixels = { width: number; height: number; kind: number; data: Uint8Array | Uint8ClampedArray };
-export type FigureBlock = Matrix & { png: Blob };
+export type FigureBlock = Matrix & { png: Blob; description?: string };
 
 const ordinary = new Set<number>([
   OPS.dependency, OPS.setRenderingIntent, OPS.beginText, OPS.endText, OPS.setCharSpacing,

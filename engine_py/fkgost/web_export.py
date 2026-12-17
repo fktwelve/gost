@@ -8,6 +8,7 @@ def format_site_docx(source, profile, options=None):
     values = dict(options or {})
     values.pop('title', None)
     values.pop('title_year', None)
+    values.setdefault('force_toc', True)
     values.update(blank_title=True, table_title_placeholders=True, web_chapter_flow=True, web_title_contract=True, web_narrow_landscape=True)
     edits = values.pop('table_title_edits', None)
     offer_edits = values.pop('offer_table_title_edits', False) is True

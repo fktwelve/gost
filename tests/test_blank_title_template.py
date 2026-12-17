@@ -96,7 +96,7 @@ class BlankTitleTemplate(TestCase):
                     self.assertEqual(value(first(prop,W,'rFonts'),'ascii'),'Times New Roman')
         self.assertEqual(seen,large)
 
-    def test_blank_cover_does_not_invent_contents_on_a_second_pass(self):
+    def test_site_adds_one_contents_section_on_the_first_pass(self):
         from engine_py.fkgost.acceptance import repeat_signature
         from engine_py.fkgost.web_export import format_site_docx
 
@@ -107,7 +107,7 @@ class BlankTitleTemplate(TestCase):
         first = run(one)
         second = run(first)
         self.assertIsNotNone(blank_title_prefix(body(Package(first))))
-        self.assertEqual(repeat_signature(first)['toc_fields'], 0)
+        self.assertEqual(repeat_signature(first)['toc_fields'], 1)
         self.assertEqual(repeat_signature(first),repeat_signature(second))
 
         # Any edited title is no longer the exact empty system template.
@@ -116,10 +116,17 @@ class BlankTitleTemplate(TestCase):
             'Москва, [год]'.encode(), 'Москва, 2026'.encode())})
         self.assertIsNone(blank_title_prefix(body(Package(edited))))
         self.assertEqual(repeat_signature(run(edited))['toc_fields'], 1)
-        self.assertEqual(repeat_signature(run(edited,toc=False))['toc_fields'], 0)
+        self.assertEqual(repeat_signature(run(edited,toc=False))['toc_fields'], 1)
+        self.assertEqual(repeat_signature(run(one,toc=False))['toc_fields'], 0)
         self.assertEqual(repeat_signature(run(first,force_toc=True))['toc_fields'], 1)
         two = make(p('Испытания','<w:outlineLvl w:val="0"/>')+p('Текст.')+
                    p('Результаты','<w:outlineLvl w:val="0"/>')+p('Выводы исследования.'))
         with_toc = run(two)
         self.assertEqual(repeat_signature(with_toc)['toc_fields'], 1)
         self.assertEqual(repeat_signature(run(with_toc))['toc_fields'], 1)
+
+        plain = run(make(p('Исходные значения 000421,0007.')))
+        nodes = children(body(Package(plain)))
+        self.assertEqual([visible_text(n) for n in nodes].count('Содержание'), 1)
+        self.assertEqual(repeat_signature(plain)['toc_fields'], 1)
+        self.assertEqual(repeat_signature(run(plain)), repeat_signature(plain))

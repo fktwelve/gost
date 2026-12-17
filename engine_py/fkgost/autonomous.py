@@ -414,6 +414,7 @@ def format_docx(source,profile,options=None):
     raw=Package(source);raw_map=analyze_package(raw)
     normalized,warnings=_prepare(source,raw,toc_depth=(options.get("toc_depth",profile["toc_depth"])
                                                        if options.get("toc",True) else None))
+    prepared=Package(normalized)
     options.pop('source_digest',None)
     # Generate contents for recognizable reports even if the source lacks it.
     # Preserve genuinely unstructured notes; explicit toc=False remains respected.
@@ -422,8 +423,7 @@ def format_docx(source,profile,options=None):
     had_toc=(has_field(raw.document,'TOC') or manual_toc_region(body) is not None
              or any(n.localName=='p' and toc_header_label(text(n)) for n in children(body)))
     if not had_toc and not options.get('force_toc',False):
-        from .analyze import analyze_package
-        headings=[b for b in analyze_package(Package(normalized))['blocks'] if b['kind'] in {'heading','unnumbered_heading','appendix'} and b['level']==1]
+        headings=[b for b in analyze_package(prepared)['blocks'] if b['kind'] in {'heading','unnumbered_heading','appendix'} and b['level']==1]
         # Our unedited blank cover alone must not trigger a TOC on a repeat.
         from .title import blank_title_prefix
         authored_cover = find_cover(body) is not None and blank_title_prefix(body) is None
@@ -435,8 +435,6 @@ def format_docx(source,profile,options=None):
             profile=dict(profile,chapter_new_page=True)
     # Freeze recognition before style application. Report raw and normalized
     # maps separately; overrides use the normalized IDs shown by analyze().
-    from .analyze import analyze_package
-    prepared=Package(normalized)
     from .cover_contract import recover_cover_city
     if recover_cover_city(prepared):
         normalized=prepared.write()
@@ -453,11 +451,12 @@ def format_docx(source,profile,options=None):
     base=result['bytes'];pkg=Package(base)
     from .strict import visual_contract
     visual_contract(pkg,profile)
-    from .cover_contract import normalize_cover,isolate_contents
+    from .cover_contract import enforce_title_sizes,enforce_web_title_header,normalize_cover,isolate_contents
     normalize_cover(pkg,profile,missing_placeholders=options.get("legacy_title_placeholders",False),
                     web_title=options.get("web_title_contract",False))
     isolate_contents(pkg,profile)
-    from .cover_contract import enforce_title_sizes
+    if options.get("web_title_contract"):
+        enforce_web_title_header(pkg,profile)
     enforce_title_sizes(pkg,profile)
     _place_cover_city(pkg,profile)
     _fit_protected_cover(pkg,profile)
@@ -504,12 +503,13 @@ def format_docx(source,profile,options=None):
     else:
         plan=Model(pkg,profile,precise_inline=True).plan(min_scale=1)
     output=pkg.write()
-    audit=validate(base,output,{'expected_tables':expected_tables})
+    checked=Package(output)
+    audit=validate(base,checked,{'expected_tables':expected_tables})
     if audit['status']!='PASS':raise PackageError('Не пройдена проверка после расчёта страниц: '+str(audit['checks']))
     result.update(bytes=output,audit=audit,field_update_state='estimated',layout={'pages_estimated':plan['pages'],'images_scaled':len(applied),'table_continuations':continuations,'protected_table_sections':guarded_sections,'warnings':plan['warnings']})
     result['warnings']=list(dict.fromkeys(warnings+result['warnings']+pkg.warnings+plan['warnings']+['page_numbers_estimated']+(['table_continuation_needs_word_check'] if any(s['kind']=='table_continuation_review' for s in plan['suggestions']) else [])))
     from .acceptance import compare
-    independent=compare(raw,output)
+    independent=compare(raw,checked)
     result['independent_acceptance']=independent
     result['recognition']={'blocks':recognition['blocks'], 'basis':'normalized_input', 'source_blocks':raw_map['blocks'], 'normalization_warnings':warnings}
     if independent['status']!='PASS':

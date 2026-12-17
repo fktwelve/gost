@@ -94,7 +94,7 @@ def relationship_references(package, path, dom):
 
 def validate(before, after, plan=None):
     source = before if isinstance(before, Package) else Package(before)
-    out = Package(after)
+    out = after if isinstance(after, Package) else Package(after)
     plan = plan or {}
     failures = set()
     allowed = {source.main, "[Content_Types].xml"}
@@ -115,7 +115,8 @@ def validate(before, after, plan=None):
             failures.add("changed_relationship")
     before_doc = source.document
     after_doc = out.document
-    if plan.get("expected_tables", table_semantics(before_doc)) != table_semantics(after_doc):
+    expected_tables = plan["expected_tables"] if "expected_tables" in plan else table_semantics(before_doc)
+    if expected_tables != table_semantics(after_doc):
         failures.add("changed_table_data")
     for ns, tag in [(M, "oMath"), (W, "drawing"), (W, "object"), (W, "footnoteReference"),
                     (W, "endnoteReference"), (W, "commentReference"), (W, "hyperlink")]:

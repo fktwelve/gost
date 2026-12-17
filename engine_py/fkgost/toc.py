@@ -267,7 +267,7 @@ def revive_plain_native_cache(package, body, plan):
     return True
 
 
-def add_toc(package, ids, depth, header_changes=None, native_cache=()):
+def add_toc(package, ids, depth, header_changes=None, native_cache=(), *, show_empty_header=False):
     doc = package.document
     body = first(doc.documentElement, W, "body")
     blocks = children(body)
@@ -278,6 +278,12 @@ def add_toc(package, ids, depth, header_changes=None, native_cache=()):
                 and toc_header_label(text(node))]
     old = next((node for node in blocks if native_toc_block(node)), None)
     if has_field(doc, "TOC") and old is None:
+        if show_empty_header and not existing:
+            field = next((node for node in blocks[start:] if has_field(node, "TOC")), None)
+            if field is not None:
+                header = element(body, "p")
+                body.insertBefore(header, field)
+                format_toc_header(header, ids, cover or front)
         for header in blocks:
             if safe_toc_header(header):
                 format_toc_header(header, ids, cover or front or _footer_cover_break(package, blocks, header))
@@ -305,6 +311,13 @@ def add_toc(package, ids, depth, header_changes=None, native_cache=()):
             return
         entries = cached_entries(package, blocks[blocks.index(old)+1:], depth)
         if not entries:
+            if show_empty_header:
+                if header is None:
+                    header = element(body, "p")
+                    body.insertBefore(header, anchor)
+                elif header_changes is not None:
+                    header_changes[header] = "Содержание"
+                format_toc_header(header, ids, cover or front)
             package.warnings.append("toc_no_headings")
             request_update(package)
             return
@@ -318,19 +331,19 @@ def add_toc(package, ids, depth, header_changes=None, native_cache=()):
         entries = cached_entries(package, blocks[start:], depth)
         anchor = blocks[start] if start < len(blocks) else None
         header = None
+    if header is None and (entries or show_empty_header):
+        header = element(body, "p")
+        body.insertBefore(header, anchor)
+        format_toc_header(header, ids, cover or front)
     if not entries:
         package.warnings.append("toc_no_headings")
-        # Retain a field for later editing without dedicating a page to an empty list.
+        # An empty Word field remains available for headings added later.
         field = element(body, "p")
         body.insertBefore(field, anchor)
         assign(field, ids["TOC1"], keep_list=False)
         for run in field_runs(field, f'TOC \\o "1-{depth}" \\h \\z \\u'):
             field.appendChild(run)
     else:
-        if header is None:
-            header = element(body, "p")
-            body.insertBefore(header, anchor)
-            format_toc_header(header, ids, cover or front)
         rows = []
         for level, label, name in entries:
             row = element(body, "p")

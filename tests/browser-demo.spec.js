@@ -135,6 +135,45 @@ test('default build cannot turn on PDF via a demo URL fragment',async ({page})=>
   await expect(link(page)).toHaveCount(0);
 });
 
+test('a refused editable PDF can be saved as a complete Word page copy', async ({page, baseURL}, info) => {
+  test.skip(!enabled, 'Only the opt-in PDF demo build');
+  const unexpected = [];
+  page.on('request', request => {
+    if (/^https?:/.test(request.url()) &&
+        (request.method() !== 'GET' || new URL(request.url()).origin !== new URL(baseURL).origin)) {
+      unexpected.push(request.url());
+    }
+  });
+  await page.goto(app + '#pdf-demo');
+  await input(page).setInputFiles(bytes('rotated.pdf', pdfType, await pdf(true)));
+  await expect(page.getByRole('status')).toContainText('Страница 2: сложная структура PDF');
+  await expect(link(page)).toHaveCount(0);
+  await page.getByRole('button', {name:'Создать копию страниц в Word'}).click();
+  await expect(page.getByRole('status')).toContainText('Страницы сохранены как изображения');
+  const download = page.waitForEvent('download');
+  await page.getByRole('link', {name:'Скачать копию DOCX'}).click();
+  const result = await download;
+  expect(result.suggestedFilename()).toBe('rotated_копия-страниц.docx');
+  const output = info.outputPath('page-copy.docx');
+  mkdirSync(dirname(output), {recursive:true});
+  await result.saveAs(output);
+  execFileSync('python3', ['-c', [
+    'from docx import Document',
+    'from zipfile import ZipFile',
+    'import sys',
+    'doc=Document(sys.argv[1])',
+    'with ZipFile(sys.argv[1]) as archive:',
+    ' assert archive.testzip() is None',
+    ' assert len([n for n in archive.namelist() if n.startswith("word/media/") and n.endswith(".png")]) == 2',
+    'assert len(doc.inline_shapes) == len(doc.sections) == 2',
+    'first, second = doc.sections',
+    'assert first.page_width < first.page_height and second.page_width > second.page_height',
+    'assert all(not p.text.strip() for p in doc.paragraphs)',
+    'assert all(shape.height < section.page_height and shape.width <= section.page_width for shape,section in zip(doc.inline_shapes,doc.sections))',
+  ].join('\n'), output]);
+  expect(unexpected).toEqual([]);
+});
+
 // Reset is intentionally an empty hidden live-region, not a visible blank box.
 // This covers an error before switching away and returning with browser history.
 test('PDF refusal does not reappear after leaving and returning by history', async ({page})=>{

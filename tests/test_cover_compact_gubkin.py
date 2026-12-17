@@ -6,6 +6,7 @@ from unittest import TestCase
 
 from docx import Document
 
+from engine_py.fkgost.acceptance import compare
 from engine_py.fkgost.analyze import find_cover, visible_text
 from engine_py.fkgost.cover_contract import GUBKIN_LINES, MINISTRY_LINES, _DEPARTMENT_SPLIT
 from engine_py.fkgost.opc import Package, W, children, first
@@ -15,6 +16,58 @@ PROFILE = json.loads((Path(__file__).resolve().parents[1] / "profiles" / "defaul
 
 
 class CompactGubkinCover(TestCase):
+    def test_site_adds_ministry_and_centers_the_authored_institution(self):
+        source = Document()
+        institution = 'Учебный институт технических измерений'
+        for line in (institution, 'Кафедра независимых измерений', 'Отчёт',
+                     'Проверка точности', 'Выполнил:', 'Волков Н. В.', 'Москва, 2026'):
+            source.add_paragraph(line)
+        source.add_heading('Введение', 1)
+        source.add_paragraph('Контрольное значение 0,0012300.')
+        source.add_paragraph('Литература')
+        source.add_paragraph('1. Справочник по измерениям. Москва, 2021.')
+        raw = BytesIO()
+        source.save(raw)
+
+        result = format_site_docx(raw.getvalue(), PROFILE)
+        self.assertEqual(result['independent_acceptance']['status'], 'PASS')
+        package = Package(result['bytes'])
+        body = first(package.document.documentElement, W, 'body')
+        paragraphs = children(body, W, 'p')
+        rows = [visible_text(node) for node in paragraphs]
+        self.assertEqual(rows[:3], [*MINISTRY_LINES, institution])
+        props = first(paragraphs[2], W, 'pPr')
+        self.assertEqual(value(first(props, W, 'jc')), 'center')
+        run = first(paragraphs[2], W, 'r')
+        self.assertEqual(value(first(first(run, W, 'rPr'), W, 'caps')), '1')
+        self.assertEqual(rows.count('Содержание'), 1)
+        self.assertIn('Список литературы', rows)
+        margin = first(first(body, W, 'sectPr'), W, 'pgMar')
+        self.assertEqual({side: int(value(margin, side)) for side in PROFILE['margins_twips']},
+                         PROFILE['margins_twips'])
+        self.assertEqual(format_site_docx(result['bytes'], PROFILE)['bytes'], result['bytes'])
+
+    def test_combined_ministry_and_gubkin_header_only_proves_the_exact_cover(self):
+        source = Document()
+        source.add_paragraph(' '.join((*MINISTRY_LINES, *GUBKIN_LINES)).replace(
+            'УЧРЕЖДЕНИЕ', 'УЧРЕЖДНИЕ'))
+        for line in ('Кафедра независимых измерений', 'Отчёт', 'Проверка точности',
+                     'Выполнил: Волков Н. В.', 'Проверил: Павлова Т. Н.', 'Москва, 2026'):
+            source.add_paragraph(line)
+        source.add_heading('Введение', 1)
+        source.add_paragraph('Контрольное значение 0,0012300.')
+        raw = BytesIO()
+        source.save(raw)
+
+        result = format_site_docx(raw.getvalue(), PROFILE)
+        self.assertEqual(result['independent_acceptance']['status'], 'PASS')
+        edited = Document(BytesIO(result['bytes']))
+        edited.paragraphs[-1].text = 'Контрольное значение 0,0012301.'
+        changed = BytesIO()
+        edited.save(changed)
+        self.assertIn('source_tokens_missing_or_rewritten',
+                      [issue['code'] for issue in compare(raw.getvalue(), changed.getvalue())['issues']])
+
     def test_numeric_course_requires_metadata_boundary(self):
         for glued in ('Кафедра независимых измерений Курс 4',
                       'Кафедра независимых измерений Курс: Измерения'):

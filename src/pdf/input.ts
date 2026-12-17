@@ -56,6 +56,8 @@ type Paragraph = { label: string; heading: number; centered: boolean; bold: bool
 type TableBlock = { rows: string[][] };
 type Page = { paragraphs: (Paragraph | TableBlock | FigureBlock)[]; width: number; height: number };
 
+export class PdfEditUnsupported extends Error {}
+
 const imageOps = new Set<number>([
   OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject,
   OPS.paintInlineImageXObjectGroup, OPS.paintImageXObjectRepeat, OPS.paintImageMaskXObjectGroup,
@@ -499,12 +501,13 @@ function xml(value: string) {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
-function imageXml(imageId: number, page: FigureBlock) {
-  const scale = Math.min(12_700, 6_120_000 / page.width, 8_228_000 / page.height);
+function imageXml(imageId: number, page: FigureBlock, width = 6_120_000, height = 8_228_000,
+                  properties = '<w:jc w:val="center"/>') {
+  const scale = Math.min(12_700, width / page.width, height / page.height);
   const cx = Math.floor(page.width * scale), cy = Math.floor(page.height * scale);
-  const desc = 'description' in page && typeof page.description==='string'
+  const desc = typeof page.description==='string'
     ? ' descr="'+xml(page.description).replace(/"/g,'&quot;')+'"' : '';
-  return `<w:p><w:pPr><w:jc w:val="center"/></w:pPr><w:r><w:drawing>
+  return `<w:p><w:pPr>${properties}</w:pPr><w:r><w:drawing>
 <wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${imageId}" name="PDF figure ${imageId}"${desc}/>
 <a:graphic><a:graphicData uri="${drawing}picture"><pic:pic>
 <pic:nvPicPr><pic:cNvPr id="${imageId}" name="PDF figure"/><pic:cNvPicPr/></pic:nvPicPr>
@@ -514,7 +517,7 @@ function imageXml(imageId: number, page: FigureBlock) {
 </pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
 }
 
-async function makeWord(name: string, pages: Page[]) {
+async function makeWord(name: string, pages: Page[], visual = false) {
   const archive = new JSZip();
   const content = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml';
   const relationships = (body: string) => `<Relationships xmlns="${pkg}relationships">${body}</Relationships>`;
@@ -525,6 +528,7 @@ async function makeWord(name: string, pages: Page[]) {
   archive.file('_rels/.rels', relationships(`<Relationship Id="rId1" Type="${office}officeDocument" Target="word/document.xml"/>`));
   const images: string[] = [];
   const breaks = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+  let finalSection = '<w:sectPr/>';
   const blocks = pages.flatMap((page, index) => {
     const paragraphs = page.paragraphs.map(block => {
       if ('png' in block) {
@@ -532,6 +536,18 @@ async function makeWord(name: string, pages: Page[]) {
         const name = `media/pdf-figure-${id}.png`;
         archive.file(`word/${name}`, block.png.arrayBuffer());
         images.push(`<Relationship Id="rId${id}" Type="${office}image" Target="${name}"/>`);
+        if (visual) {
+          // Word supports at most 22 inches per side. Fit oversized pages
+          // proportionally and leave one point of vertical layout clearance.
+          const scale = Math.min(20, 31680 / Math.max(page.width, page.height));
+          const w = Math.round(page.width * scale), h = Math.round(page.height * scale);
+          const orientation = w > h ? ' w:orient="landscape"' : '';
+          const section = `<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="${w}" w:h="${h}"${orientation}/><w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>`;
+          const last = index === pages.length - 1;
+          if (last) finalSection = section;
+          const spacing = `<w:spacing w:before="0" w:after="0" w:line="${h - 10}" w:lineRule="exact"/>`;
+          return imageXml(id, block, w * 635, (h - 20) * 635, spacing + '<w:jc w:val="center"/>' + (last ? '' : section));
+        }
         return imageXml(id,block);
       }
       if ('rows' in block) {
@@ -546,12 +562,12 @@ async function makeWord(name: string, pages: Page[]) {
       ].join('');
       return `<w:p><w:pPr>${properties}</w:pPr><w:r>${heading || bold ? '<w:rPr><w:b/></w:rPr>' : ''}<w:t xml:space="preserve">${xml(label)}</w:t></w:r></w:p>`;
     });
-    return index === 0 ? paragraphs : [breaks, ...paragraphs];
+    return index === 0 || visual ? paragraphs : [breaks, ...paragraphs];
   });
   if (images.length) archive.file('word/_rels/document.xml.rels', relationships(images.join('')));
   archive.file('word/document.xml', `<w:document xmlns:w="${office.replace('officeDocument/2006/relationships/', 'wordprocessingml/2006/main')}"
 xmlns:r="${office.slice(0, -1)}" xmlns:wp="${drawing}wordprocessingDrawing" xmlns:a="${drawing}main" xmlns:pic="${drawing}picture">
-<w:body>${blocks.join('')}<w:sectPr/></w:body></w:document>`);
+<w:body>${blocks.join('')}${finalSection}</w:body></w:document>`);
   // These entries are synthesized from a PDF. Fix their ZIP timestamps,
   // including implicitly created directories, without touching any XML.
   const zipEpoch = new Date(Date.UTC(1980, 0, 1));
@@ -559,6 +575,43 @@ xmlns:r="${office.slice(0, -1)}" xmlns:wp="${drawing}wordprocessingDrawing" xmln
   const data = await archive.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
   if (data.size > 20 * 1024 * 1024) throw new Error('Копия PDF превышает 20 МБ. Разделите PDF на части.');
   return new File([data], name.replace(/\.pdf$/i, '.docx'), { type: data.type });
+}
+
+export async function copyPdfPages(file: File, signal: AbortSignal, progress: (page: number, total: number) => void) {
+  const { document: doc, close } = await openPdf(file, signal);
+  const canvas = window.document.createElement('canvas');
+  const pages: Page[] = [];
+  let bytes = 0;
+  try {
+    if (doc.numPages > 60) throw new Error('Сейчас поддерживается до 60 страниц PDF. Разделите файл на части.');
+    for (let number = 1; number <= doc.numPages; number++) {
+      signal.throwIfAborted();
+      const page = await doc.getPage(number);
+      try {
+        const { width, height } = page.getViewport({ scale: 1 });
+        if (Math.min(width, height) * Math.min(20, 31680 / Math.max(width, height)) < 60) {
+          throw new Error(`Страница ${number}: размеры страницы нельзя перенести в Word.`);
+        }
+        await drawPdf(page, canvas, 1600, signal);
+        const png = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+        signal.throwIfAborted();
+        if (!png) throw new Error(`Не удалось сохранить страницу ${number}.`);
+        bytes += png.size;
+        if (bytes > 20 * 1024 * 1024) throw new Error('Копия PDF превышает 20 МБ. Разделите PDF на части.');
+        pages.push({ width, height, paragraphs: [{ width, height, x: 0, y: 0, png,
+          description: `Страница ${number} исходного PDF` }] });
+        progress(number, doc.numPages);
+      } finally {
+        page.cleanup();
+      }
+    }
+    const output = await makeWord(file.name.replace(/\.pdf$/i, '_копия-страниц.pdf'), pages, true);
+    signal.throwIfAborted();
+    return output;
+  } finally {
+    canvas.width = canvas.height = 0;
+    await close();
+  }
 }
 
 export async function importPdf(file: File, signal: AbortSignal, progress: (page: number, total: number) => void, preservePages = false) {
@@ -574,7 +627,7 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
     // The catalog can contain files even when every page has zero annotations.
     // The browser writer does not copy them. Read metadata, not their payloads.
     if ((await doc.getAttachments())?.size) {
-      throw new Error('В PDF есть вложенные файлы. Демо не перенесёт их в Word. Выберите исходный DOCX.');
+      throw new PdfEditUnsupported('В PDF есть вложенные файлы. Демо не перенесёт их в редактируемый Word. Сохраните исходный PDF.');
     }
     for (let number = 1; number <= doc.numPages; number++) {
       signal.throwIfAborted();
@@ -584,7 +637,7 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
       // A missing glyph can be a sign or index, not disposable whitespace.
       // Abort before filtering items or writing XML; never guess its value.
       if (items.some(t => 'str' in t && /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\ufffd-\uffff]/u.test(t.str))) {
-        throw new Error(`Страница ${number}: не удалось распознать символ. Чтобы не исказить текст или формулу, импорт остановлен. Выберите DOCX или PDF с читаемым текстовым слоем.`);
+        throw new PdfEditUnsupported(`Страница ${number}: не удалось надёжно распознать символ для редактирования.`);
       }
       const raw=items.filter((item): item is TextItem => 'str' in item && !!item.str.trim());
       // Geometry and a match with the physical page index do not prove this
@@ -597,7 +650,7 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
       const contents = lines.slice(0, 4).some(line => /^Содерж[ае]ние\s*$/i.test(line.value))
         && lines.filter(line => /[.·]{3,}|…/.test(line.value)).length >= 2;
       keptContents ||= contents;
-      const reject=()=>new Error(`Страница ${number}: сложная структура PDF. Не удалось подтвердить, что все элементы будут сохранены. Выберите DOCX или используйте расширенный локальный импорт.`);
+      const reject=()=>new PdfEditUnsupported(`Страница ${number}: сложная структура PDF. Не удалось подтвердить перенос всех элементов в редактируемый Word.`);
       // A URI link can have no drawing operator at all. The browser writer
       // does not preserve PDF actions or annotations; never silently strip them.
       if (lines.some(line=>line.overprint)) throw reject();
@@ -617,10 +670,10 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
         argsArray:operators.argsArray.filter((_,i)=>!vector!.checkedPaint.has(i)),
       } : operators;
       if (unsafeTextLayer(visibleOperators,raw,page.view,pageClips,writer) || (await page.getAnnotations()).length) {
-        throw new Error(`Страница ${number}: сложная структура PDF. Возможны перекрытия текста, слои, ссылки или аннотации, которые нельзя безопасно перенести в Word. Выберите исходный DOCX.`);
+        throw new PdfEditUnsupported(`Страница ${number}: сложная структура PDF. Возможны перекрытия текста, слои, ссылки или аннотации, которые нельзя безопасно перенести в редактируемый Word.`);
       }
       if(preservePages || page.rotate!==0 || !/\p{L}{2}/u.test(string) || /[\ufffd\ue000-\uf8ff∫∑∆√]/u.test(string) || raw.some(t=>Math.abs(t.transform[1])>0.1||Math.abs(t.transform[2])>0.1))throw reject();
-      const offsetError = new Error(`Страница ${number}: сложная структура PDF. Нельзя надёжно перенести верхний или нижний индекс. Выберите исходный DOCX.`);
+      const offsetError = new PdfEditUnsupported(`Страница ${number}: сложная структура PDF. Нельзя надёжно перенести верхний или нижний индекс. Выберите исходный DOCX.`);
       const checkRuns = (runs: TextItem[]) => { if (hasOffsetRun(runs)) throw offsetError; };
       if (vector) {
         try {

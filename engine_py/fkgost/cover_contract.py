@@ -245,6 +245,7 @@ def recover_cover_city(pkg):
         return False
     rows=_cover_rows(prefix)
     if not (_academic_prefix(rows) or (rows and re.match(r'^министерство\b',rows[0],re.I)
+            and sum(t.upper() not in MINISTRY_LINES for t in rows) >= 4
             and any(_WORK.match(t) for t in rows) and any(ROLE.match(t) for t in rows))):
         return False
     sections=pkg.document.getElementsByTagNameNS(W,'sectPr')
@@ -513,6 +514,9 @@ _GUBKIN_SUFFIX = re.compile(
 
 
 _SHORT_MINISTRY = re.compile(r'^минобрнауки (?:россии|рф)$', re.I)
+_MINISTRY_LABEL = re.compile(
+    r'министерство (?:науки и высшего образования|образования и науки)'
+    r'(?: российской федерации| рф)?|минобрнауки (?:россии|рф)', re.I)
 _SHORT_GUBKIN = re.compile(
     r'^ргу нефти и газа(?: \(ниу\))? (?:имени|им\.) и\.\s*м\.\s*губкина[»"]?$', re.I)
 _WORK = re.compile(
@@ -602,7 +606,70 @@ def _form_title_sizes(pkg,body,cover,protected):
             for size in ('sz','szCs'):ensure(rp,size,{'val':32 if n in header else 28})
     save(pkg,pkg.main,pkg.document)
 
+def enforce_web_title_header(pkg, profile):
+    from .analyze import suspected_cover
+    from .references import replace_range, run_segment, segment_text
+    from .title import blank_title_prefix
 
+    body = first(pkg.document.documentElement, W, 'body')
+    if blank_title_prefix(body) is not None:
+        return
+    if not (find_cover(body) or protected_front(body) or suspected_cover(body)):
+        return
+    opening = []
+    for node in children(body)[:12]:
+        if node.localName in ('bookmarkStart', 'bookmarkEnd'):
+            continue
+        if node.localName != 'p':
+            break
+        label = clean(visible_text(node))
+        if _ACADEMIC.match(label) or ROLE.match(label):
+            break
+        if label:
+            opening.append((node, label))
+    first_node, first_label = opening[0] if opening else (None, '')
+    next_node, next_label = opening[1] if len(opening) > 1 else (None, '')
+    replaced = False
+    if _MINISTRY_LABEL.fullmatch(first_label):
+        if safe(first_node):
+            set_line(first_node, MINISTRY_LINES[0], profile, 'FKTitleUniversity')
+            replaced = True
+        else:
+            literal = ''.join(segment_text(segment) for run in children(first_node, W, 'r')
+                              if (segment := run_segment(run)) is not None)
+            if clean(literal) == first_label:
+                # The visible text may share its paragraph with a form logo.
+                new_run = text_run(first_node, MINISTRY_LINES[0])
+                formatting(ensure(new_run, 'rPr'), profile['font'], 32)
+                replaced = replace_range(first_node, 0, len(literal), [new_run])
+                if replaced:
+                    ensure(ensure(first_node, 'pPr'), 'jc', {'val': 'center'})
+    if replaced:
+        anchor = first_node.nextSibling
+        if next_label.casefold() == MINISTRY_LINES[1].casefold() and safe(next_node):
+            set_line(next_node, MINISTRY_LINES[1], profile, 'FKTitleUniversity')
+        else:
+            line = element(body, 'p')
+            body.insertBefore(line, anchor)
+            set_line(line, MINISTRY_LINES[1], profile, 'FKTitleUniversity')
+    else:
+        anchor = body.firstChild
+        for label in MINISTRY_LINES:
+            line = element(body, 'p')
+            body.insertBefore(line, anchor)
+            set_line(line, label, profile, 'FKTitleUniversity')
+    for node, label in opening:
+        if not (safe(node) and (_INSTITUTION.match(label) or _SHORT_GUBKIN.fullmatch(label)
+                or label.upper() in GUBKIN_LINES or _GUBKIN_SUFFIX.match(label))):
+            continue
+        props = ensure(node, 'pPr')
+        ensure(props, 'jc', {'val': 'center'})
+        ensure(props, 'ind', {'left': 0, 'right': 0, 'firstLine': 0, 'hanging': 0})
+        for run_props in [ensure(props, 'rPr'), *(ensure(r, 'rPr') for r in children(node, W, 'r'))]:
+            formatting(run_props, profile['font'], 32)
+            ensure(run_props, 'caps', {'val': 1})
+            ensure(run_props, 'smallCaps', {'val': 0})
+    save(pkg, pkg.main, pkg.document)
 
 def enforce_title_sizes(pkg,profile):
     """16 pt on the ministry and institution only; 14 pt in the rest of the profile."""

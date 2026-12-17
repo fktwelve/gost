@@ -50,19 +50,19 @@ def blank_title_prefix(body):
     return len(prefix)-1
 
 
-def add_blank_title(package,ids):
+def add_blank_title(package,ids, *, page_break=True):
     body=first(package.document.documentElement,W,"body")
     if find_cover(body) or protected_front(body) or has_generated_cover(body,ids):
         return True
     if suspected_cover(body):
         package.warnings.append("source_cover_ambiguous")
         return False
-    _insert_title_rows(body,ids,blank_title_rows())
+    _insert_title_rows(body,ids,blank_title_rows(),page_break=page_break)
     package.warnings.append("blank_title_template_added")
     return True
 
 
-def _insert_title_rows(body,ids,rows):
+def _insert_title_rows(body,ids,rows, *, page_break=True):
     anchor=body.firstChild
     following=next(iter(children(body)),None)
     for style,content in rows:
@@ -70,6 +70,8 @@ def _insert_title_rows(body,ids,rows):
         body.insertBefore(para,anchor)
         assign(para,ids[style])
         if content:para.appendChild(text_run(para,content))
+    if not page_break:
+        return
     if following is None or following.localName!="p":
         following=element(body,"p")
         body.insertBefore(following,next((n for n in children(body) if n.localName!="p"),None))

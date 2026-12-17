@@ -3,15 +3,17 @@ import { DocumentWorker } from '../engine/client';
 import type { ExportInfo, Reply } from '../engine/protocol';
 import { warningText } from './options';
 
-type Phase = 'pdf' | 'runtime' | 'analyze' | 'format' | null;
+type Phase = 'pdf' | 'pdf-copy' | 'runtime' | 'analyze' | 'format' | null;
 type Result = {
   url: string;
   name: string;
-  info: ExportInfo;
-  metrics: { processingMs: number; wasmBytes: number };
+  info?: ExportInfo;
+  metrics?: { processingMs: number; wasmBytes: number };
+  visual?: true;
 };
 const labels = {
   pdf: 'Восстанавливаем структуру PDF…',
+  'pdf-copy': 'Готовим копию страниц PDF…',
   runtime: 'Загружаем локальный обработчик…',
   analyze: 'Читаем структуру документа…',
   format: 'Оформляем документ и проверяем целостность…',
@@ -23,6 +25,7 @@ const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.ho
 const demoTabs = import.meta.env.VITE_ENABLE_PDF_DEMO === '1'
   && (window.location.protocol === 'https:' || loopback);
 const pdfPreview = !demoTabs && import.meta.env.VITE_ENABLE_PDF_PREVIEW === '1' && loopback;
+const pdfBuild = import.meta.env.VITE_ENABLE_PDF_DEMO === '1' || import.meta.env.VITE_ENABLE_PDF_PREVIEW === '1';
 const modes = ['docx', 'pdf-demo'] as const;
 type Mode = typeof modes[number];
 function currentMode(): Mode {
@@ -76,6 +79,7 @@ function ResultDetails({ notices }: { notices: string[] }) {
   if (keys.some(code => /^(manual_contents_unverified|manual_toc_unmatched_preserved|complex_toc_preserved)$/.test(code))) {
     limits.push('Исходное оглавление сохранено там, где не удалось однозначно определить ссылки.');
   }
+  if (keys.includes('toc_no_headings')) limits.push('В исходнике нет распознанных заголовков для содержания.');
   if (keys.includes('protected_cover_requires_layout_review')) limits.push('Сложная вёрстка исходного титульного листа сохранена.');
   if (keys.includes('duplicate_figure_number')) limits.push('В подписях рисунков повторяются номера. Движок не стал угадывать соответствие ссылок.');
   if (keys.includes('duplicate_equation_number')) limits.push('У формул повторяются номера. Движок не стал угадывать соответствие ссылок.');
@@ -169,6 +173,7 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
   const fileAccept = pdfPreview ? `${docxAccept},${pdfAccept}` : pdfMode ? pdfAccept : docxAccept;
   const [pdfSource, setPdfSource] = useState<Pick<File, 'name' | 'size'> | null>(null);
   const [pdfNote, setPdfNote] = useState('');
+  const [copySource, setCopySource] = useState<File | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [phase, setPhase] = useState<Phase>(null);
   const [error, setError] = useState('');
@@ -220,6 +225,7 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
     setError('');
     setPdfNote('');
     setPdfSource(null);
+    setCopySource(null);
   }
 
   function receive(message: Reply) {
@@ -245,10 +251,38 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
     const blob = new Blob([message.bytes], {
       type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     });
+    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full16-next.docx';
+    finishDownload(blob, { name, info: message.info, metrics: message.measurements });
+  }
+
+  function finishDownload(blob: Blob, details: Omit<Result, 'url'>) {
+    clearResult();
     const url = URL.createObjectURL(blob);
     downloadUrl.current = url;
-    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full16-next.docx';
-    setResult({ url, name, info: message.info, metrics: message.measurements });
+    setResult({ url, ...details });
+  }
+
+  async function copyPages(source: File) {
+    cancel();
+    clearResult();
+    setError('');
+    setPdfNote('');
+    const controller = new AbortController();
+    pagination.current = controller;
+    setPhase('pdf-copy');
+    try {
+      const { copyPdfPages } = await import('../pdf/input');
+      const output = await copyPdfPages(source, controller.signal, (page, total) => {
+        setPdfNote(`Подготовлено страниц: ${page} из ${total}.`);
+      });
+      if (controller.signal.aborted) return;
+      finishDownload(output, { name: output.name, visual: true });
+      setPdfNote('Страницы сохранены как изображения. Текст, ссылки и вложения остаются в исходном PDF.');
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Не удалось создать копию PDF.');
+    } finally {
+      if (pagination.current === controller) { pagination.current = null; setPhase(null); }
+    }
   }
 
   function run(input: File) {
@@ -277,20 +311,24 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
       setError(pdfPreview ? 'Выберите непустой DOCX или PDF до 20 МБ.'
         : pdfMode ? 'Выберите непустой PDF до 20 МБ.' : 'Выберите непустой DOCX до 20 МБ.'); return;
     }
-    if (isPdf) {
+    if (isPdf && pdfBuild) {
       const controller = new AbortController();
       pagination.current = controller;
       setPhase('pdf');
+      let pdf: typeof import('../pdf/input') | undefined;
       try {
         // Even in preview, process in the browser; do not POST document bytes.
-        const { importPdf } = await import('../pdf/input');
-        const result = await importPdf(input, controller.signal, () => undefined);
+        pdf = await import('../pdf/input');
+        const result = await pdf.importPdf(input, controller.signal, () => undefined);
         if (controller.signal.aborted) return;
         setPdfNote(`PDF: ${result.pages} стр.; редактируемых таблиц: ${result.tables}; рисунков: ${result.images}. Сверьте результат с оригиналом. Текст на рисунках не распознаётся.`);
         if (pdfMode) setPdfSource({ name: input.name, size: input.size });
         input = result.file;
       } catch (e) {
-        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Не удалось импортировать PDF.');
+        if (!controller.signal.aborted) {
+          setError(e instanceof Error ? e.message : 'Не удалось импортировать PDF.');
+          if (pdfMode && pdf && e instanceof pdf.PdfEditUnsupported) setCopySource(input);
+        }
         return;
       } finally {
         if (pagination.current === controller) { pagination.current = null; setPhase(null); }
@@ -306,7 +344,7 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
         <section className="card document" aria-labelledby="document-title">
           <div className="card-heading">
             <h2 id="document-title">{pdfMode ? <>PDF → DOCX <span className="demo-label">Демо-версия</span></> : 'Документ'}</h2>
-            {pdfMode ? <p id="pdf-limits">Подойдёт PDF с выделяемым текстом, простыми таблицами и отдельными рисунками. Сканы и сложную вёрстку не поддерживаем. До 60 страниц, без OCR.</p>
+            {pdfMode ? <p id="pdf-limits">Для редактирования подойдёт PDF с текстом и простой вёрсткой. Для сканов и сложных страниц можно сохранить копию в Word. До 60 страниц.</p>
               : demoTabs ? <p>Загрузите отчёт Word. Есть только PDF? <a className="demo-link" href="#pdf-demo">Демо-версия импорта PDF</a></p>
               : <p>Файл оформится автоматически после загрузки.</p>}
             {pdfPreview && <p className="note">Пробный импорт PDF на этом устройстве: текст, простые таблицы и отдельно расположенные рисунки. Без OCR.</p>}
@@ -343,14 +381,18 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
 
           </div>
 
-          {result && <div className="output" data-wasm-bytes={result.metrics.wasmBytes}
-            data-processing-ms={Math.round(result.metrics.processingMs)}>
+          {pdfBuild && copySource && !phase && !result &&
+            <button type="button" className="button secondary" onClick={() => void copyPages(copySource)}>
+              Создать копию страниц в Word
+            </button>}
+          {result && <div className="output" data-wasm-bytes={result.metrics?.wasmBytes}
+            data-processing-ms={result.metrics && Math.round(result.metrics.processingMs)}>
             <div className="output-heading"><span className="result-dot" aria-hidden="true">✓</span>
-              <h3>Документ готов</h3></div>
+              <h3>{result.visual ? 'Копия страниц готова' : 'Документ готов'}</h3></div>
             <div className="template-actions">
-              <a className="button primary" href={result.url} download={result.name}>Скачать DOCX</a>
+              <a className="button primary" href={result.url} download={result.name}>{result.visual ? 'Скачать копию DOCX' : 'Скачать DOCX'}</a>
             </div>
-            <ResultDetails notices={result.info.warnings} />
+            {result.info && <ResultDetails notices={result.info.warnings} />}
           </div>}
         </section>
 

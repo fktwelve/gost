@@ -47,7 +47,7 @@ for (const existing of [false,true]) test(`only DOCX input and ${existing?'the o
     'from docx.enum.text import WD_ALIGN_PARAGRAPH as Align',
     'doc=Document(sys.argv[1])',
     'p=[x.text for x in doc.paragraphs]',
-    existing ? 'city="Москва, 2019";header=("УЧЕБНЫЙ УНИВЕРСИТЕТ",)'
+    existing ? 'city="Москва, 2019";header=("МИНИСТЕРСТВО НАУКИ", "РОССИЙСКОЙ ФЕДЕРАЦИИ", "УЧЕБНЫЙ УНИВЕРСИТЕТ")'
       : 'city="Москва, [год]";header=("МИНИСТЕРСТВО НАУКИ", "РОССИЙСКОЙ ФЕДЕРАЦИИ", "ФЕДЕРАЛЬНОЕ ГОСУДАРСТВЕННОЕ")',
     'cover=doc.paragraphs[:p.index(city)+1]',
     'assert cover[-1].alignment==Align.CENTER',
@@ -221,17 +221,20 @@ test('replacing a file revokes the stale download and recalculates automatic con
     last=href;
     const ready=page.waitForEvent('download');
     await link.click();
-    const out=info.outputPath(enabled ? 'with-toc.docx' : 'without-toc.docx');
+    const out=info.outputPath(enabled ? 'with-sources-heading.docx' : 'regular-notes.docx');
     const actual=await ready;
     expect(actual.suggestedFilename()).toBe((enabled?'options':'regular-notes')+'_fkgost-full16-next.docx');
     await actual.saveAs(out);
     execFileSync('python3',['-c',[
       'from pathlib import Path',
-      'from engine_py.fkgost.opc import Package',
+      'from engine_py.fkgost.opc import Package, W',
       'from engine_py.fkgost.fields import has_field',
+      'from engine_py.fkgost.analyze import text',
       'import sys',
       'doc = Package(Path(sys.argv[1]).read_bytes()).document',
-      'assert bool(has_field(doc,"TOC")) == (sys.argv[2] == "true")',
+      'assert has_field(doc,"TOC")',
+      'links = [text(h) for h in doc.getElementsByTagNameNS(W,"hyperlink")]',
+      'assert ("Список литературы" in links) == (sys.argv[2] == "true"), links',
     ].join('\n'),out,String(enabled)]);
   }
 });
@@ -265,10 +268,12 @@ test('replacing an input during export ignores a late worker result', async ({pa
   await (await ready).saveAs(out);
   execFileSync('python3',['-c',[
     'from pathlib import Path',
-    'from engine_py.fkgost.opc import Package',
+    'from engine_py.fkgost.opc import Package, W',
     'from engine_py.fkgost.fields import has_field',
+    'from engine_py.fkgost.analyze import text',
     'import sys',
     'doc=Package(Path(sys.argv[1]).read_bytes()).document',
-    'assert not has_field(doc,"TOC"),"stale report with contents was delivered"',
+    'assert has_field(doc,"TOC")',
+    'assert all(text(h) != "Список литературы" for h in doc.getElementsByTagNameNS(W,"hyperlink")), "stale report with the sources heading was delivered"',
   ].join('\n'),out]);
 });
