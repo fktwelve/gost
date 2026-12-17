@@ -733,6 +733,114 @@ def exact_training_cover(a,b):
     return original[0],revised[0]
 
 
+def exact_first_footer_city_move(a,b):
+    """Prove the movement of one literal cover line, not its rendered position."""
+    city=re.compile(r'Москва,? (?:19|20|21)[0-9]{2}')
+    toc=re.compile(r'(?:содержание|оглавление)(?: стр\.?)?',re.I)
+    work=re.compile(r'^(?:отч[её]т|домашнее задание|расч[её]тное задание|'
+                    r'(?:расч[её]тно-графическая|курсовая|лабораторная|контрольная|практическая) работа)\b',re.I)
+    role=re.compile(r'^((?:выполнил[аи]?|проверил[аи]?|исполнитель)\s*:) (\S.*)$',re.I)
+    off={'0','false','off'}
+    footer_type='application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml'
+    # Only ordinary paragraph/run formatting. No revisions, fields, links,
+    # section breaks, numbering, hidden runs or independently meaningful objects.
+    p_fmt={'pStyle','spacing','ind','jc','keepLines','keepNext','widowControl','snapToGrid','pageBreakBefore'}
+    r_fmt={'rFonts','sz','szCs','b','bCs','i','iCs','caps','smallCaps','color','highlight','u','strike','dstrike'}
+    def compress(p):return ' '.join(visible_text(p).split())
+    def flat(p, allow_tab=False):
+        if (p.namespaceURI,p.localName)!=(W,'p'):return False
+        for n in p.getElementsByTagNameNS('*','*'):
+            parent=n.parentNode.localName
+            if n.namespaceURI!=W or n.localName not in {
+                'p':{'pPr','r'},'r':{'rPr','t'}|({'tab'} if allow_tab else set()),
+                'pPr':p_fmt|{'rPr'},'rPr':r_fmt,
+            }.get(parent,set()):return False
+            if n.localName in {'strike','dstrike','pageBreakBefore'} and value(n) not in off:return False
+        return True
+
+    def boundary(pkg, revised):
+        blocks=children(body(pkg))
+        stop=next((i for i,p in enumerate(blocks[:40]) if
+                   paragraph_style(p)=='FKTOCHeader' and toc.fullmatch(compress(p))),None)
+        if stop is None or stop<5:return None
+        paragraph=blocks[stop]
+        page=first(first(paragraph,W,'pPr'),W,'pageBreakBefore')
+        if page is None or value(page) not in {'','true','1','on'}:return None
+        end=stop-int(revised)
+        prefix=blocks[:end]
+        if not all(paragraph_style(p).startswith('FKTitle') and flat(p,True) for p in prefix):return None
+        lines=[line for p in prefix if (line:=compress(p))]
+        if not (lines and re.match(r'^министерство\b',lines[0],re.I)
+                and any(work.match(line) for line in lines)):return None
+        spots=[p for p in pkg.document.getElementsByTagNameNS(W,'p') if city.fullmatch(compress(p))]
+        if revised and (spots!=[blocks[end]] or paragraph_style(blocks[end])!='FKTitleCity' or not flat(blocks[end])):
+            return None
+        if not revised and spots:return None
+        return end,lines,compress(blocks[end]) if revised else None
+
+    def bindings(pkg):
+        docbody=body(pkg)
+        sections=pkg.document.getElementsByTagNameNS(W,'sectPr')
+        if not sections:return None
+        records=[]
+        for section in sections:
+            prop=section.parentNode
+            if not (prop is docbody or ((prop.namespaceURI,prop.localName)==(W,'pPr')
+                    and prop.parentNode.parentNode is docbody)):return None
+            flags=children(section,W,'titlePg')
+            if len(flags)>1 or (flags and value(flags[0]) not in (off|{'','true','1','on'})):return None
+            distinct=bool(flags and value(flags[0]) not in off)
+            refs={}
+            for ref in children(section,W,'footerReference'):
+                kind=value(ref,'type')
+                ident=ref.getAttributeNS(REL[:-1],'id')
+                target=pkg.rels[pkg.main].get(ident)
+                if (kind not in {'first','default','even'} or kind in refs or not target
+                    or target[0]!=REL+'footer' or target[2] or target[1] not in pkg.parts
+                    or pkg.content_type(target[1])!=footer_type):return None
+                refs[kind]=(ident,target[1])
+            records.append((distinct,refs))
+        if not records[0][0] or 'first' not in records[0][1]:return None
+        ident,path=records[0][1]['first']
+        # A later section with distinct first pages inherits the first story
+        # unless an explicit new first reference changes the effective binding.
+        effective=None
+        for i,(distinct,refs) in enumerate(records):
+            effective=refs.get('first',effective)
+            if i and ((distinct and effective and effective[1]==path)
+                      or any(target==path for _,target in refs.values())):return None
+        if any(target==path for k,(_,target) in records[0][1].items() if k!='first'):return None
+        if [(story,rid) for story,rels in pkg.rels.items() for rid,(_,part,external) in rels.items()
+            if not external and part==path]!=[(pkg.main,ident)] or pkg.rels.get(path):return None
+        return path,records
+
+    src=boundary(a,False)
+    if not src:return None
+    dst=boundary(b,True)
+    if not dst:return None
+    original=bindings(a); revised=bindings(b)
+    if not original or original!=revised:return None
+    path=original[0]
+    def other_footers(pkg):
+        return {part:(data,pkg.rels.get(part)) for part,data in pkg.parts.items()
+                if part!=path and pkg.content_type(part)==footer_type}
+    if other_footers(a)!=other_footers(b):return None
+    old,new=(pkg.dom(path).documentElement for pkg in (a,b))
+    if any((n.namespaceURI,n.localName)!=(W,'ftr') for n in (old,new)):return None
+    op,np=children(old),children(new)
+    if (len(op)!=1 or not flat(op[0]) or not city.fullmatch(compress(op[0]))
+            or compress(op[0])!=dst[2] or len(np)!=1 or (np[0].namespaceURI,np[0].localName)!=(W,'p')
+            or np[0].hasAttributes() or np[0].hasChildNodes()):return None
+    # Match each exact title line, permitting only the two-part split after
+    # an explicit role label. Never consume a different author line.
+    i=0
+    for line in src[1]:
+        if dst[1][i:i+1]==[line]:i+=1
+        elif (split:=role.fullmatch(line)) and dst[1][i:i+2]==list(split.groups()):i+=2
+        else:return None
+    return (src[0]-1,dst[0]) if i==len(dst[1]) else None
+
+
 def unchanged_cover_lines(a,b):
     """Prove exact text preservation through explicitly labeled cover splits."""
     city=re.compile(r'^москва(?:\s*[,–-])?\s+(?:19|20|21)\d{2}(?:\s*г\.?)?$',re.I)
@@ -1139,7 +1247,8 @@ def compare(source, output, *, verified_caption_edits=None):
     if (generated is not None and not find_cover(body(a)) and not protected_front(body(a))
             and not suspected_cover(body(a))):
         pb=[(i,s) for i,s in pb if i>generated]
-    cover=unchanged_cover_lines(a,b) or exact_training_cover(a,b)
+    footer_city=exact_first_footer_city_move(a,b)
+    cover=footer_city or unchanged_cover_lines(a,b) or exact_training_cover(a,b)
     if cover:
         pa=[(i,s) for i,s in pa if i>cover[0]]
         pb=[(i,s) for i,s in pb if i>cover[1]]
@@ -1173,6 +1282,7 @@ def compare(source, output, *, verified_caption_edits=None):
     elif old_s!=new_s and not missing and not added: issue('paragraph_text_or_order_changed')
     # Separate physical layout requirement from XML-level content acceptance.
     audit={'status':'FAIL' if any(x['severity']=='error' for x in issues) else ('REVIEW' if issues else 'PASS'), 'issues':issues, 'rendered_layout':'UNVERIFIED'}
+    if footer_city:audit['verified_first_footer_city_relocation']=True
     if proved_relocations:audit['verified_caption_relocations']=proved_relocations
     if proven:audit['verified_headerless_continuations']=len(proven)
     return audit

@@ -41,7 +41,9 @@ def main():
                FKGOST_STRESS_FIXTURE=str(root / '08.docx'),
                FKGOST_REAL_LAYOUT='off' if args.without_lo else 'lo')
     print('Private fixtures preflight: 11 DOCX + 8 PDF; real layout ' + env['FKGOST_REAL_LAYOUT'], flush=True)
-    return subprocess.call([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=ROOT, env=env)
+    # stdout and unittest's stderr share the saved log. Flush in order so
+    # buffered diagnostics cannot appear after unittest's final verdict.
+    return subprocess.call([sys.executable, '-u', '-m', 'unittest', 'discover', '-s', 'tests', '-v'], cwd=ROOT, env=env)
 
 
 if __name__ == '__main__':
