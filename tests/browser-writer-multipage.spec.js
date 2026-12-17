@@ -65,7 +65,7 @@ test('classic Writer continuation requires one global table and all visibly prov
       '    rows=extract(table);assert rows[0]==expected[0];actual.extend(rows[i>0:])',
       'assert actual==expected',
       'prose=[p.text for p in s.paragraphs if p.text];assert len(prose)==3',
-      'assert seq==prose[:2]+["TABLE"]+["Продолжение таблицы 1","TABLE"]*(len(r.tables)-1)+prose[2:],seq',
+      'assert seq==["Содержание"]+prose[:2]+["TABLE"]+["Продолжение таблицы 1","TABLE"]*(len(r.tables)-1)+prose[2:],seq',
       'with ZipFile(sys.argv[2]) as z:assert z.testzip() is None',
     ].join('\n'),join(dir,'normal.docx'),saved]);
     expect(allDownloads).toHaveLength(1);

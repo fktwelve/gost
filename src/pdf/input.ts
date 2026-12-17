@@ -637,7 +637,7 @@ export async function importPdf(file: File, signal: AbortSignal, progress: (page
       // A missing glyph can be a sign or index, not disposable whitespace.
       // Abort before filtering items or writing XML; never guess its value.
       if (items.some(t => 'str' in t && /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\ufffd-\uffff]/u.test(t.str))) {
-        throw new PdfEditUnsupported(`Страница ${number}: не удалось надёжно распознать символ для редактирования.`);
+        throw new PdfEditUnsupported(`Страница ${number}: не удалось распознать символ для редактирования.`);
       }
       const raw=items.filter((item): item is TextItem => 'str' in item && !!item.str.trim());
       // Geometry and a match with the physical page index do not prove this
