@@ -81,7 +81,13 @@ jobs:
       - name: Check the DOCX-only control
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/default
-        run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js tests/browser-options.spec.js tests/browser-captions.spec.js tests/browser-toc-first-pass.spec.js tests/browser-demo.spec.js
+        run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js tests/browser-options.spec.js tests/browser-captions.spec.js tests/browser-toc-first-pass.spec.js tests/browser-demo.spec.js --project=chromium --project=webkit
+      # Avoid parallel Pyodide startup in Firefox competing for the runner CPU.
+      # Keep the same files, real downloads, assertions and time limits.
+      - name: Check the same DOCX-only control in isolated Firefox
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/default-firefox
+        run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js tests/browser-options.spec.js tests/browser-captions.spec.js tests/browser-toc-first-pass.spec.js tests/browser-demo.spec.js --project=firefox --workers=1
       - name: Measure browser performance
         env:
           PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/bench
