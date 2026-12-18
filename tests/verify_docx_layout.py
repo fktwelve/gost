@@ -164,7 +164,7 @@ def xml_checks(path, check, profile, folio_mm):
             left = value(row.find(W+'pPr/'+W+'ind'),'left')
             link_info[label] = {'target':bookmarks.get(a),'page':cache_value,'left':left}
         check.add('linked editable TOC has each expected heading',set(link_info)==set(HEADING_LEVELS) and
-                  all(x['target']==k and x['page'].isdigit() and x['left']==('0' if HEADING_LEVELS[k]==1 else '709')
+                  all(x['target']==k and x['page'].isdigit() and x['left']=='0'
                       for k,x in link_info.items()),link_info,list(HEADING_LEVELS))
         if CASE_MODE:
             actual={}

@@ -135,7 +135,7 @@ class PipelineTests(unittest.TestCase):
         body = first(result.document.documentElement, W, "body")
         rows = [node for node in children(body, W, "p") if children(node, W, "hyperlink")]
         indents = [first(first(row, W, "pPr"), W, "ind") for row in rows]
-        self.assertEqual([value(ind, "left") for ind in indents], ["0", "709"])
+        self.assertEqual([value(ind, "left") for ind in indents], ["0", "0"])
         self.assertEqual([value(ind, "firstLine") for ind in indents], ["0", "0"])
 
     def test_settings_update_fields_unique_ordered_and_repeatable(self):

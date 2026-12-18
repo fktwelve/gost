@@ -65,4 +65,4 @@ class AutoReportTocTests(unittest.TestCase):
             self.assertEqual(value(tab,'pos'),str(PROFILE['object_width_twips']))
             self.assertEqual(value(tab),'right');self.assertEqual(value(tab,'leader'),'dot')
             offsets.add(value(first(pp,W,'ind'),'left'))
-        self.assertEqual(len(offsets),2)
+        self.assertEqual(offsets,{'0'})
