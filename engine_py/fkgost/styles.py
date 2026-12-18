@@ -62,7 +62,7 @@ def style_specs(profile):
             f"Заголовок {level}", "center", line=heading_line, bold=True, outline=level - 1, keep_next=True, new_page=level == 1
         )
     for level in range(1, 4):
-        specs[f"TOC{level}"] = ParagraphStyle(f"Содержание {level}", "left", line=360)
+        specs[f"TOC{level}"] = ParagraphStyle(f"toc {level}", "left", line=360)
     return specs
 
 
@@ -126,6 +126,8 @@ class StyleManager:
         selected = ident
         if kind == "paragraph" and ident.startswith(("Heading", "TOC")):
             known_names = {name.casefold(), re.sub(r"(Heading|TOC)", r"\1 ", ident).lower()}
+            if ident.startswith("TOC"):
+                known_names.add(f"содержание {ident[-1]}")
             recognized = next((key for key, node in self.styles.items()
                                if value(node, "type") == kind and
                                value(first(node, W, "name")).casefold() in known_names), None)
@@ -169,8 +171,6 @@ class StyleManager:
             if ident == "FKTitleSpacer":
                 ensure(ppr, "spacing", {"lineRule": "exact"})
             if ident.startswith("TOC"):
-                if int(ident[-1]) > 1:
-                    ensure(ppr, "ind", {"left": self.profile["first_line_twips"]})
                 add_tab(ppr, width, "right", "dot")
             if ident in {"FKEquation", "FKTOCHeader"}:
                 add_tab(ppr, width // 2, "center")

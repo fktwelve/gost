@@ -502,19 +502,24 @@ function xml(value: string) {
 }
 
 function imageXml(imageId: number, page: FigureBlock, width = 6_120_000, height = 8_228_000,
-                  properties = '<w:jc w:val="center"/>') {
+                  properties = '<w:jc w:val="center"/>', fullPage = false) {
   const scale = Math.min(12_700, width / page.width, height / page.height);
   const cx = Math.floor(page.width * scale), cy = Math.floor(page.height * scale);
   const desc = typeof page.description==='string'
     ? ' descr="'+xml(page.description).replace(/"/g,'&quot;')+'"' : '';
+  const frame = fullPage ? 'anchor' : 'inline';
+  const position = fullPage ? ` simplePos="0" relativeHeight="0" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionH>
+<wp:positionV relativeFrom="page"><wp:posOffset>0</wp:posOffset></wp:positionV>` : '>';
   return `<w:p><w:pPr>${properties}</w:pPr><w:r><w:drawing>
-<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${imageId}" name="PDF figure ${imageId}"${desc}/>
+<wp:${frame} distT="0" distB="0" distL="0" distR="0"${position}<wp:extent cx="${cx}" cy="${cy}"/>${fullPage ? '<wp:wrapNone/>' : ''}
+<wp:docPr id="${imageId}" name="PDF figure ${imageId}"${desc}/>
 <a:graphic><a:graphicData uri="${drawing}picture"><pic:pic>
 <pic:nvPicPr><pic:cNvPr id="${imageId}" name="PDF figure"/><pic:cNvPicPr/></pic:nvPicPr>
 <pic:blipFill><a:blip r:embed="rId${imageId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
 <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm>
 <a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
-</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`;
+</pic:pic></a:graphicData></a:graphic></wp:${frame}></w:drawing></w:r></w:p>`;
 }
 
 async function makeWord(name: string, pages: Page[], visual = false) {
@@ -538,15 +543,15 @@ async function makeWord(name: string, pages: Page[], visual = false) {
         images.push(`<Relationship Id="rId${id}" Type="${office}image" Target="${name}"/>`);
         if (visual) {
           // Word supports at most 22 inches per side. Fit oversized pages
-          // proportionally and leave one point of vertical layout clearance.
+          // proportionally and anchor the raster at the page origin.
           const scale = Math.min(20, 31680 / Math.max(page.width, page.height));
           const w = Math.round(page.width * scale), h = Math.round(page.height * scale);
           const orientation = w > h ? ' w:orient="landscape"' : '';
           const section = `<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="${w}" w:h="${h}"${orientation}/><w:pgMar w:top="0" w:right="0" w:bottom="0" w:left="0" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr>`;
           const last = index === pages.length - 1;
           if (last) finalSection = section;
-          const spacing = `<w:spacing w:before="0" w:after="0" w:line="${h - 10}" w:lineRule="exact"/>`;
-          return imageXml(id, block, w * 635, (h - 20) * 635, spacing + '<w:jc w:val="center"/>' + (last ? '' : section));
+          const spacing = '<w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>';
+          return imageXml(id, block, w * 635, h * 635, spacing + (last ? '' : section), true);
         }
         return imageXml(id,block);
       }

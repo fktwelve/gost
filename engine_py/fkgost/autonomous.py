@@ -79,8 +79,9 @@ def _place_cover_city(pkg,profile):
             if all(height-cut>=30 for _,height in spacers):
                 for sp,height in spacers:
                     ensure(sp.parentNode,'spacing',{'line':height-cut,'lineRule':'exact'})
-    # Small guard protects against differences between Word and the estimator.
-    ensure(pp,'spacing',{'before':max(0,g.height-used-60),'after':0,'line':360,'lineRule':'auto'})
+    # Reserve roughly one body line. Updating the native contents in Word can
+    # repaginate the title, where a few points of clearance is not enough.
+    ensure(pp,'spacing',{'before':max(0,g.height-used-profile.get('body_line',360)),'after':0,'line':360,'lineRule':'auto'})
     save(pkg,pkg.main,pkg.document);return True
 
 

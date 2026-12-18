@@ -159,17 +159,26 @@ test('a refused editable PDF can be saved as a complete Word page copy', async (
   await result.saveAs(output);
   execFileSync('python3', ['-c', [
     'from docx import Document',
+    'from docx.oxml.ns import qn',
     'from zipfile import ZipFile',
     'import sys',
     'doc=Document(sys.argv[1])',
     'with ZipFile(sys.argv[1]) as archive:',
     ' assert archive.testzip() is None',
     ' assert len([n for n in archive.namelist() if n.startswith("word/media/") and n.endswith(".png")]) == 2',
-    'assert len(doc.inline_shapes) == len(doc.sections) == 2',
+    'anchors = doc._element.xpath(".//wp:anchor")',
+    'assert len(anchors) == len(doc.sections) == 2',
     'first, second = doc.sections',
     'assert first.page_width < first.page_height and second.page_width > second.page_height',
     'assert all(not p.text.strip() for p in doc.paragraphs)',
-    'assert all(shape.height < section.page_height and shape.width <= section.page_width for shape,section in zip(doc.inline_shapes,doc.sections))',
+    'for shape, section in zip(anchors, doc.sections):',
+    ' for axis in ("H", "V"):',
+    '  position, = shape.xpath(f"./wp:position{axis}")',
+    '  assert position.get("relativeFrom") == "page"',
+    '  assert position.find(qn("wp:posOffset")).text == "0"',
+    ' extent, = shape.xpath("./wp:extent")',
+    ' assert 0 <= section.page_width - int(extent.get("cx")) < 635',
+    ' assert 0 <= section.page_height - int(extent.get("cy")) < 635',
   ].join('\n'), output]);
   expect(unexpected).toEqual([]);
 });

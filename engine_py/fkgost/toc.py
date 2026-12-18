@@ -76,6 +76,7 @@ def compact_blank(node):
 def format_toc_header(header, ids, cover):
     props = assign(header, ids["FKTOCHeader"], keep_list=False, preserve_breaks=False)
     ensure(props, "jc", {"val": "center"})
+    ensure(props, "ind", {"left": 0, "right": 0, "firstLine": 0})
     ensure(props, "pageBreakBefore", {"val": int(bool(cover))})
     ensure(props, "outlineLvl", {"val": 9})
     ensure(props, "keepNext", {"val": 1})
@@ -292,7 +293,21 @@ def add_toc(package, ids, depth, header_changes=None, native_cache=(), *, show_e
         normalize_toc_runs(package, ids)
         request_update(package)
         return rebuilt
-    if existing and old is None:
+    empty_header = None
+    if len(existing) == 1 and old is None and safe_toc_header(existing[0]):
+        header_index = blocks.index(existing[0])
+        following = next((node for node in blocks[header_index + 1:] if not compact_blank(node)), None)
+        if (all(compact_blank(node) for node in blocks[start:header_index])
+                and following is not None
+                and named_roles(package).get(paragraph_style(following)) in range(1, depth + 1)):
+            empty_header = existing[0]
+    if existing and old is None and empty_header is None:
+        manual = manual_toc_region(body)
+        if manual is not None and manual[0] in existing:
+            for row, _ in manual[1]:
+                props = ensure(row, "pPr")
+                remove(props, "ind")
+                ensure(props, "ind", {"left": 0, "right": 0, "firstLine": 0})
         for header in existing:
             if safe_toc_header(header):
                 format_toc_header(header, ids, cover or front)
@@ -328,9 +343,14 @@ def add_toc(package, ids, depth, header_changes=None, native_cache=(), *, show_e
                 if compact_blank(node):
                     body.removeChild(node)
     else:
-        entries = cached_entries(package, blocks[start:], depth)
-        anchor = blocks[start] if start < len(blocks) else None
-        header = None
+        entry_start = blocks.index(empty_header) + 1 if empty_header is not None else start
+        entries = cached_entries(package, blocks[entry_start:], depth)
+        anchor = blocks[entry_start] if entry_start < len(blocks) else None
+        header = empty_header
+        if header is not None:
+            format_toc_header(header, ids, cover or front)
+            if header_changes is not None:
+                header_changes[header] = "Содержание"
     if header is None and (entries or show_empty_header):
         header = element(body, "p")
         body.insertBefore(header, anchor)
@@ -349,7 +369,6 @@ def add_toc(package, ids, depth, header_changes=None, native_cache=(), *, show_e
             row = element(body, "p")
             body.insertBefore(row, anchor)
             props = assign(row, ids[f"TOC{level}"], keep_list=False)
-            ensure(props, "ind", {"left": 0 if level == 1 else 709, "right": 0, "firstLine": 0})
             ensure(props, "pageBreakBefore", {"val": 0})
             ensure(props, "keepNext", {"val": 0})
             ensure(props, "keepLines", {"val": 1})
@@ -482,20 +501,18 @@ def compact_layout_gaps(package):
 
 def normalize_toc_runs(package, ids, width=None):
     """Upright text and a shared absolute right tab on all TOC levels."""
-    styles = {ids[f"TOC{level}"]: level for level in range(1, 4)}
+    styles = {ids[f"TOC{level}"] for level in range(1, 4)}
     for p in package.document.getElementsByTagNameNS(W, "p"):
         style = paragraph_style(p)
-        level = styles.get(style)
-        if level is None:
+        if style not in styles:
             continue
         pp = ensure(p, "pPr")
         ensure(pp, "jc", {"val": "left"})
         for old in list(children(pp, W, "ind")):
             pp.removeChild(old)
-        ensure(pp, "ind", {"left": 0 if level == 1 else 709, "right": 0, "firstLine": 0})
+        ensure(pp, "ind", {"left": 0, "right": 0, "firstLine": 0})
         if width is not None:
-            # OOXML tab positions are relative to the page text margin, not
-            # to the paragraph's left indent. Never subtract the level indent.
+            # OOXML tab positions are relative to the page text margin.
             remove(pp, "tabs")
             ensure(pp, "tabs").appendChild(element(pp, "tab", {"val": "right", "pos": width, "leader": "dot"}))
         for props in [ensure(ensure(p, "pPr"), "rPr")] + [ensure(r, "rPr") for r in p.getElementsByTagNameNS(W, "r")]:
