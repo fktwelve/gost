@@ -334,7 +334,7 @@ test('tagged Writer subpixel clip needs a fully proved white image perimeter',as
     '    if not after: continue',
     '    if p.text: seq.append(p.text)',
     '    if p._p.xpath(".//w:drawing"): seq.append("IMAGE")',
-    'assert seq==["Safe first page.","Before the image 004217.","IMAGE","After the image -00.125."], seq',
+    'assert seq==["Содержание","Safe first page.","Before the image 004217.","IMAGE","After the image -00.125."], seq',
     'assert len(d.inline_shapes)==1',
     'pic=d.inline_shapes[0]; rel=pic._inline.graphic.graphicData.pic.blipFill.blip.embed',
     'pixels=fitz.Pixmap(d.part.related_parts[rel].blob)',
@@ -440,7 +440,7 @@ for el in d.element.body:
     text=''.join(t.text or '' for t in el.iter(qn('w:t')))
     if text=='Москва, [год]': after=True; continue
     if after and text: seq.append('GRID' if el.tag==qn('w:tbl') else text)
-assert seq==['Measured page one.','Readings before grid.','Таблица 1 – [Название таблицы]','GRID','Final reading -002.510.'],seq
+assert seq==['Содержание','Measured page one.','Readings before grid.','Таблица 1 – [Название таблицы]','GRID','Final reading -002.510.'],seq
 `,saved]);
   expect(downloads).toHaveLength(1);
   expect(unexpected).toEqual([]);
