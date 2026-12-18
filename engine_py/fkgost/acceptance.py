@@ -930,14 +930,21 @@ def unchanged_cover_lines(a,b):
                           if m[3] and re.fullmatch(r'(Федеральное .+?) («.+»)',m[3],re.I) else university):
                 if [m[1],m[2].lstrip(),*parts,*lines[1:]]==out:
                     return before[0],after[0]
-    if before and after and before[2]:
-        if before[1]==after[1]:return before[0],after[0]
+    if before and after:
+        old,new=before[1],after[1]
+        # The web formatter can prepend the ministry and split the role
+        # labels in one pass. Compare the rest of the cover line by line.
+        inserted_ministry=tuple(new[:2])==MINISTRY_LINES and not re.match(r'^министерство\b',old[0],re.I)
+        if inserted_ministry:
+            new=new[2:]
+        if (before[2] or inserted_ministry) and old==new:
+            return before[0],after[0]
         split=[]
-        for line in before[1]:
+        for line in old:
             role=re.fullmatch(r'((?:выполнил[аи]?|проверил[аи]?|исполнитель)\s*:)\s+(\S.*)',line,re.I)
             if role:split.extend(role.groups())
             else:split.append(line)
-        if split==after[1]:return before[0],after[0]
+        if (before[2] or inserted_ministry) and split==new:return before[0],after[0]
     if before and after and re.match(r'^министерство\b',before[1][0],re.I):
         candidates=[before[1]]
         # Also validate multiple independent boundaries in the same revision.

@@ -20,7 +20,7 @@ class CompactGubkinCover(TestCase):
         source = Document()
         institution = 'Учебный институт технических измерений'
         for line in (institution, 'Кафедра независимых измерений', 'Отчёт',
-                     'Проверка точности', 'Выполнил:', 'Волков Н. В.', 'Москва, 2026'):
+                     'Проверка точности', 'Выполнил: Волков Н. В.', 'Москва, 2026'):
             source.add_paragraph(line)
         source.add_heading('Введение', 1)
         source.add_paragraph('Контрольное значение 0,0012300.')
@@ -46,6 +46,14 @@ class CompactGubkinCover(TestCase):
         self.assertEqual({side: int(value(margin, side)) for side in PROFILE['margins_twips']},
                          PROFILE['margins_twips'])
         self.assertEqual(format_site_docx(result['bytes'], PROFILE)['bytes'], result['bytes'])
+        self.assertIn('Выполнил:', rows)
+        edited = Document(BytesIO(result['bytes']))
+        author = next(paragraph for paragraph in edited.paragraphs if paragraph.text == 'Волков Н. В.')
+        author.text = 'Волков Н. Г.'
+        changed = BytesIO()
+        edited.save(changed)
+        self.assertIn('source_tokens_missing_or_rewritten',
+                      [issue['code'] for issue in compare(raw.getvalue(), changed.getvalue())['issues']])
 
     def test_combined_ministry_and_gubkin_header_only_proves_the_exact_cover(self):
         source = Document()
