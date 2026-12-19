@@ -21,7 +21,7 @@ fixtures/private/
 **/__pycache__/
 .pytest_cache/
 .venv/
-node_modules/
+node_modules
 dist/
 .DS_Store
 # Synthetic fixtures may be staged individually after explicit privacy audit; never git add -f broadly.
@@ -37,3 +37,9 @@ private_fixtures/
 
 # Generated runtime directory from scripts/runtime.mjs
 /public/runtime-0.27.0/
+
+# Outputs and local evidence are never public sources.
+/dist-*/
+/deploy-*/
+/blob-report/
+/*.local.config.mjs

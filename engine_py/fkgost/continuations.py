@@ -8,6 +8,66 @@ from .fields import text_run
 from .page_model import Model,protected_table,apply_image_plan
 
 
+
+# The continuation must have the complete source ID (7.2, not 7).
+# Do not split unsupported suffixes such as 7.2а at the first period.
+CAPTION_NUMBER = r"((?:[А-ЯЁA-Z]\.)?\d+(?:[.-]\d+)*)\b(?![.-]\d)"
+CONTINUATION = re.compile(r"^\s*Продолжение таблицы\s+"+CAPTION_NUMBER,re.I)
+TABLE_CAPTION = re.compile(r"^\s*Таблица\s+"+CAPTION_NUMBER,re.I)
+
+def _continuation_marker(body,style,number,profile):
+    """Emit the final direct formatting now, not only after another export."""
+    from .strict import direct_run_format
+    p=element(body,'p');pp=ensure(p,'pPr')
+    ensure(pp,'pStyle',{'val':style})
+    for key in ('keepNext','pageBreakBefore'):ensure(pp,key,{'val':1})
+    for key in ('adjustRightInd','snapToGrid'):ensure(pp,key,{'val':0})
+    ensure(pp,'spacing',{'before':0,'after':0,'line':240,'lineRule':'auto',
+                         'beforeAutospacing':0,'afterAutospacing':0})
+    ensure(pp,'ind',{'left':0,'right':0,'firstLine':0})
+    ensure(pp,'jc',{'val':'left'})
+    direct_run_format(ensure(pp,'rPr'),profile)
+    r=text_run(p,'Продолжение таблицы '+number)
+    direct_run_format(ensure(r,'rPr'),profile,True)
+    p.appendChild(r)
+    return p
+
+
+def generated_continuation(blocks,index,profile):
+    """Only our exact single-run layout paragraph between matching fragments."""
+    if index<3 or index+1>=len(blocks) or not profile or not {'font','font_half_points'}<=profile.keys():return False
+    caption,before,gap,p,after=blocks[index-3:index+2]
+    if [(n.namespaceURI,n.localName) for n in (caption,before,gap,p,after)] != [
+            (W,'p'),(W,'tbl'),(W,'p'),(W,'p'),(W,'tbl')]:return False
+    if any((n.namespaceURI,n.localName)!=(W,'pPr') for n in children(gap)) or gap.getElementsByTagNameNS(W,'sectPr'):
+        return False
+    style=paragraph_style(p)
+    if not re.fullmatch(r'(?:FK_)*FKTableCaption',style) or paragraph_style(caption)!=style:return False
+    match=TABLE_CAPTION.match(text(caption)) or CONTINUATION.fullmatch(text(caption))
+    if not match or text(p)!='Продолжение таблицы '+match[1]:return False
+    if p.ownerDocument.documentElement.getAttribute('xmlns:w')!=W:return False
+    for tag in ('tblGrid','tblPr'):
+        a,b=first(before,W,tag),first(after,W,tag)
+        if a is None or b is None or fingerprint(a)!=fingerprint(b):return False
+    expected=_continuation_marker(p.parentNode,style,match[1],profile)
+    return fingerprint(p)==fingerprint(expected)
+
+
+def is_continued_fragment(table):
+    """Detect an existing continuation group without touching table rows."""
+    cap=table.previousSibling
+    while cap is not None and cap.nodeType!=cap.ELEMENT_NODE:cap=cap.previousSibling
+    if cap is None or cap.localName!='p':return False
+    label=text(cap)
+    if CONTINUATION.match(label):return True
+    first_cap=TABLE_CAPTION.match(label)
+    if first_cap is None:return False
+    nxt=table.nextSibling
+    while nxt is not None and (nxt.nodeType!=nxt.ELEMENT_NODE or (nxt.localName=='p' and not text(nxt).strip() and not nxt.getElementsByTagNameNS(W,'drawing') and not nxt.getElementsByTagNameNS(W,'sectPr'))):nxt=nxt.nextSibling
+    following=CONTINUATION.match(text(nxt)) if nxt is not None and nxt.localName=='p' else None
+    return bool(following and following[1].casefold()==first_cap[1].casefold())
+
+
 def add_continuations(pkg,profile):
     model=Model(pkg,profile);body=model.body;front=protected_front(body);changes=[]
     original_tables=list(pkg.document.getElementsByTagNameNS(W,'tbl')); replacements={}
@@ -25,8 +85,13 @@ def add_continuations(pkg,profile):
         cap=table.previousSibling
         while cap is not None and cap.nodeType!=cap.ELEMENT_NODE:cap=cap.previousSibling
         if cap is None or cap.localName!='p':continue
-        match=re.match(r'^\s*(?:Таблица|Продолжение таблицы)\s+((?:[А-ЯЁA-Z]\.)?\d+)\b',text(cap),re.I)
+        match=TABLE_CAPTION.match(text(cap)) or CONTINUATION.match(text(cap))
         if not match:continue
+        # Already fragmented groups are not candidates for a second split.
+        # A new split here would create another continuation caption/header on
+        # every format pass. Keep the existing group for renderer verification.
+        if is_continued_fragment(table):
+            pkg.warnings.append('table_continuation_needs_word_check');continue
         g=model.geometries[table];block=model.table(table,g.width); ch=model.para(cap,g.width).height
         rows=children(table,W,'tr');headers=rows[:block.header_count];rh=block.row_heights
         # A long table can fit alone yet strand a short closing paragraph on a
@@ -81,11 +146,8 @@ def add_continuations(pkg,profile):
         for start,end in chunks:
             if start==0:frag=table
             else:
-                p=element(body,'p');pp=ensure(p,'pPr');ensure(pp,'pStyle',{'val':paragraph_style(cap) or 'FKTableCaption'})
-                for name,attrs in [('pageBreakBefore',{'val':1}),('keepNext',{'val':1}),('jc',{'val':'left'}),('ind',{'left':0,'right':0,'firstLine':0}),('spacing',{'before':0,'after':0,'line':240,'lineRule':'auto'})]:ensure(pp,name,attrs)
-                r=text_run(p,'Продолжение таблицы '+match[1]);rp=ensure(r,'rPr')
-                for tag,val in [('b',1),('i',0),('sz',28),('szCs',28)]:ensure(rp,tag,{'val':val})
-                p.appendChild(r);body.insertBefore(p,anchor);frag=table.cloneNode(False)
+                p=_continuation_marker(body,paragraph_style(cap) or 'FKTableCaption',match[1],profile)
+                body.insertBefore(p,anchor);frag=table.cloneNode(False)
                 for name in ('tblPr','tblGrid'):
                     prop=first(table,W,name)
                     if prop is not None:frag.appendChild(prop.cloneNode(True))
@@ -102,7 +164,7 @@ def add_continuations(pkg,profile):
         for f in fragments:
             rr=children(f,W,'tr')
             for i,row in enumerate(rr):
-                ensure(ensure(row,'trPr'),'cantSplit',{'val':1})
+                ensure(ensure(row,'trPr'),'cantSplit',{'val':'on'})
                 for cell in children(row,W,'tc'):
                     for p in children(cell,W,'p'):ensure(ensure(p,'pPr'),'keepNext',{'val':int(i < len(headers))})
         dirty=True;replacements[table]=fragments;changes.append({'table':match[1],'rows':len(rows),'fragments':len(fragments),'repeated_header_rows':len(headers)*(len(fragments)-1)})

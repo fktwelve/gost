@@ -8,6 +8,7 @@ XML = "http://www.w3.org/XML/1998/namespace"
 PREFIXES = {W: "w", REL[:-1]: "r"}
 
 ORDERS = {
+    "lvl": "start numFmt lvlRestart pStyle isLgl suff lvlText lvlPicBulletId legacy lvlJc pPr rPr",
     "pPr": "pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr suppressLineNumbers "
            "pBdr shd tabs suppressAutoHyphens kinsoku wordWrap overflowPunct topLinePunct autoSpaceDE "
            "autoSpaceDN bidi adjustRightInd snapToGrid spacing ind contextualSpacing mirrorIndents "
@@ -92,9 +93,35 @@ def rel_part(package, kind):
                  if rel_kind == REL + kind and not external), None)
 
 
+def numbered_paragraph_styles(package):
+    """Map paragraph style IDs to inherited nonzero numIds, never guessed by name."""
+    path = rel_part(package, "styles")
+    if not path:
+        return {}
+    parents, resolved = {}, {}
+    for style in children(package.dom(path).documentElement, W, "style"):
+        ident = value(style, "styleId")
+        if not ident or value(style, "type") != "paragraph":
+            continue
+        num = first(first(first(style, W, "pPr"), W, "numPr"), W, "numId")
+        if num is not None:
+            raw = value(num)
+            resolved[ident] = raw.lstrip("0") if raw.isascii() and raw.isdecimal() else ""
+        else:
+            parents[ident] = value(first(style, W, "basedOn"))
+    for origin in parents:
+        chain, current = set(), origin
+        while current in parents and current not in resolved and current not in chain:
+            chain.add(current)
+            current = parents[current]
+        for ident in chain:
+            resolved[ident] = resolved.get(current, "")
+    return {k: num for k, num in resolved.items() if num}
+
+
 def save(package, path, dom):
     package.xml[path] = dom
-    package.changed[path] = dom.toxml(encoding="UTF-8")
+    package.changed[path] = dom
 
 
 def related_xml(package, kind, mime, root_name, filename=None):

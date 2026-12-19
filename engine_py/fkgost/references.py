@@ -3,18 +3,24 @@ from collections import Counter
 from dataclasses import dataclass
 import re
 
-from .analyze import classify, named_roles, text
+from .analyze import classify, figure_prose, named_roles, paragraph_style, text
 from .fields import field_runs, has_field, text_run
 from .opc import M, W, children, first
 from .styles import assign
 from .word import element, ensure, save, value
 
 NUMBER = r"(?:[А-ЯЁA-Z]\.)?\d{1,5}"
-CAPTION = re.compile(r"^\s*(Таблица|Рисунок)\s+(" + NUMBER + r")(?=\s|[-–—.:]|$)", re.I)
+# Literal identifiers can be richer than Word's integer SEQ. Never take
+# only the first component as a target or turn its suffix into a title.
+LITERAL_ID = r"(?:[А-ЯЁA-Z]\.|[IVXLCDM]+[-–.])?\d+(?:[.-]\d+)*(?:[А-ЯЁA-Z]\b)?"
+COMPOUND_MENTION = re.compile(
+    r"(?<!\w)(таблиц(?:а|е|у|ы|ей)|рисун(?:ок|ке|ка|ку|ком))\s+"
+    r"(?:№\s*)?\(?(?:[А-ЯЁA-Z]\.)?\d+(?:[.-]\d|[А-ЯЁA-Z]\b)", re.I)
+CAPTION = re.compile(r"^\s*(Таблица|Рисунок)\s+(" + NUMBER + r")(?![.-]\d)(?=\s|[-–—.:]|$)", re.I)
 EQUATION = re.compile(r"^\s*\((" + NUMBER + r")\)\s*$", re.I)
 REFERENCE = re.compile(
     r"(?<!\w)(таблиц(?:а|е|у|ы|ей)|рисун(?:ок|ке|ка|ку|ком)|формул(?:а|е|у|ы|ой))"
-    r"([ \u00a0]+)(?:\((" + NUMBER + r")\)|(" + NUMBER + r")(?!\.\d))(?!\w)", re.I
+    r"([ \u00a0]+)(?:\((" + NUMBER + r")\)|(" + NUMBER + r")(?![.-]\d))(?!\w)", re.I
 )
 APPENDIX = re.compile(r"^\s*Приложение\s+([А-ЯЁA-Z])\s*$", re.I)
 SECTION = {"table": "Table", "figure": "Figure", "equation": "Equation"}
@@ -120,7 +126,8 @@ def replace_range(node, start, end, new_runs):
     return True
 
 
-def map_references(package):
+def map_references(package, profile=None):
+    from .toc import compact_blank
     body = first(package.document.documentElement, W, "body")
     blocks = children(body)
     roles = named_roles(package)
@@ -128,6 +135,7 @@ def map_references(package):
     targets = []
     references = []
     blocked = set()
+    provisional_tables = set()
     scope = ""
     for index, (node, kind) in enumerate(zip(blocks, kinds)):
         if (node.namespaceURI, node.localName) != (W, "p"):
@@ -136,11 +144,21 @@ def map_references(package):
         appendix = APPENDIX.fullmatch(content)
         if appendix:
             scope = appendix.group(1).upper()
-        if (caption := CAPTION.match(content)) is not None:
+        # No automatic sequence for a family with chapter-scoped labels,
+        # ranges or letter suffixes. Other object families stay independent.
+        for mention in COMPOUND_MENTION.finditer(content):
+            blocked.add(family(mention[1]))
+        if (caption := CAPTION.match(content)) is not None and not figure_prose(content):
             category = family(caption.group(1))
+            # Previously exported placeholders can already carry a number
+            # mentioned in the source. Never turn that coincidence into a REF.
+            if category == "table" and re.fullmatch(r"\s*[–—-]\s*\[Название таблицы\]\s*", content[caption.end():]):
+                provisional_tables.add(caption.group(2).upper())
             step = 1 if category == "table" else -1
             near = index + step
-            if 0 <= near < len(kinds) and kinds[near] == "blank":
+            # Several empty layout paragraphs are harmless; an explicit
+            # page/section break, a field or an anchored paragraph is not.
+            while 0 <= near < len(kinds) and kinds[near] == "blank" and compact_blank(blocks[near]):
                 near += step
             expected = {"table"} if category == "table" else {"picture", "chart"}
             if (not has_field(node, "SEQ") and 0 <= near < len(kinds) and kinds[near] in expected
@@ -149,6 +167,9 @@ def map_references(package):
             else:
                 blocked.add(category)
             continue
+        if re.fullmatch(r'\s*—\s+\d{1,5}\s*', content) and node.getElementsByTagNameNS(M, 'oMath'):
+            # No proof that this is a label: do not renumber other expressions across it.
+            blocked.add("equation")
         if kind == "math":
             match = EQUATION.fullmatch(content)
             if match and not has_field(node, "SEQ"):
@@ -159,6 +180,12 @@ def map_references(package):
             elif has_field(node, "SEQ"):
                 blocked.add("equation")
             continue
+        # Never turn the exact layout label we just generated into a
+        # cross-reference on a later pass. Author paragraphs keep their path.
+        if content.startswith("Продолжение таблицы "):
+            from .continuations import generated_continuation
+            if generated_continuation(blocks, index, profile):
+                continue
         for match in REFERENCE.finditer(content):
             category = family(match.group(1))
             group = 3 if match.group(3) is not None else 4
@@ -167,6 +194,18 @@ def map_references(package):
                                             match.start(1), *match.span(group), match.end()))
             elif not has_field(node, "REF"):
                 blocked.add(category)
+    if any(r.kind == "table" and r.old in provisional_tables for r in references):
+        blocked.add("table")
+    # A layout break may have prevented SEQ on first export and then been
+    # compacted. Do not change a managed, continuous 1..n series to А.1 on
+    # reimport when the appendix figure already has a literal body reference.
+    figures = [t for t in targets if t.kind == 'figure']
+    mentioned = {r.old for r in references if r.kind == 'figure'}
+    if (len(figures) > 1 and not any(t.scope for t in figures[:-1]) and figures[-1].scope
+            and figures[-1].old in mentioned
+            and all(t.old == str(i) and paragraph_style(t.node).endswith('FKFigureCaption')
+                    for i, t in enumerate(figures, 1))):
+        blocked.add('figure')
     return targets, references, blocked
 
 
@@ -194,6 +233,28 @@ def formula_tabs(node):
     node.insertBefore(run, inline_math.nextSibling)
 
 
+def main_sequence_count(field_codes):
+    return sum(code.split()[:2] == ['SEQ', 'FKEquation'] for code in field_codes)
+
+
+def main_equation_offsets(package):
+    # Explicit targets are processed before automatic unnumbered displays.
+    # Account for the intervening fields now so stored results agree with
+    # their eventual document-order SEQ and REF values, even before Word opens.
+    from .fields import field_instructions
+    body = first(package.document.documentElement, W, "body")
+    offsets = {}
+    count = 0
+    for node in children(body, W, "p"):
+        offsets[node] = count
+        if has_field(node, "SEQ"):
+            count += main_sequence_count(field_instructions(node))
+        elif not text(node).strip() and plain_paragraph(node, formula=True):
+            count += len(children(node, M, "oMath"))
+            count += sum(len(children(wrapper, M, "oMath")) for wrapper in children(node, M, "oMathPara"))
+    return offsets
+
+
 def number_display_equations(package, ids):
     """Add right-aligned native fields to standalone OMML only."""
     from .fields import field_instructions
@@ -209,7 +270,7 @@ def number_display_equations(package, ids):
         if not expressions and not wrappers:
             continue
         if has_field(node, "SEQ"):
-            number += sum(code.strip().startswith("SEQ FKEquation") for code in field_instructions(node))
+            number += main_sequence_count(field_instructions(node))
             continue
         if text(node).strip() or not plain_paragraph(node, formula=True):
             continue
@@ -257,6 +318,7 @@ def apply_references(package, ids, plan):
                    if value(node, "id").isdigit()] + [-1]) + 1
     names = {value(node, "name").casefold() for node in package.document.getElementsByTagNameNS(W, "bookmarkStart")}
     counters = Counter()
+    offsets = main_equation_offsets(package) if any(t.kind == "equation" and not t.scope for t in targets) else {}
     for target in targets:
         if target.kind in blocked:
             continue
@@ -266,7 +328,8 @@ def apply_references(package, ids, plan):
         if target.scope:
             sequence += "App" + str(ord(target.scope))
         target.sequence = sequence
-        target.number = (target.scope + "." if target.scope else "") + str(counters[key])
+        offset = offsets.get(target.node, 0) if target.kind == "equation" and not target.scope else 0
+        target.number = (target.scope + "." if target.scope else "") + str(counters[key] + offset)
         while f"fk_{sequence}_{next_id}".casefold() in names:
             next_id += 1
         target.bookmark = f"fk_{sequence}_{next_id}"

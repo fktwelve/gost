@@ -64,7 +64,8 @@ class RegionalImport(unittest.TestCase):
         data,report=convert(pdf.tobytes());out=Document(io.BytesIO(data))
         texts=[p.text for p in out.paragraphs]
         self.assertIn('42',texts);self.assertNotIn('2',texts)
-        self.assertTrue(all(x['removed_footer'] for x in report))
+        self.assertTrue(all(x['removed_footer'] and x['footer_export_blocked'] and x['review_required'] for x in report))
+        with self.assertRaisesRegex(ValueError,'нижних чисел'):convert(pdf.tobytes(),delivery=True)
         # A standalone matching number without repeating geometry is content.
         lone=fitz.open();p=lone.new_page(width=595,height=842)
         p.insert_text((60,65),'Body');p.insert_text((295,790),'1',fontsize=12)

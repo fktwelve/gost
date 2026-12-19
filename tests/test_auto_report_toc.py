@@ -37,12 +37,12 @@ class AutoReportTocTests(unittest.TestCase):
         self.assertEqual(by_text['Первый вопрос']['kind'],'list')
         self.assertEqual(by_text['Рассчитать давление']['level'],2)
         self.assertEqual(by_text['Рассчитать расход']['level'],2)
-        self.assertEqual(by_text['Список используемой литературы']['level'],1)
+        self.assertEqual(by_text['Список литературы']['level'],1)
         r=format_docx(b,PROFILE);self.assertEqual(r['audit']['status'],'PASS');self.assertTrue(r['has_toc'])
         doc=Package(r['bytes']).document
         links=[text(h) for h in doc.getElementsByTagNameNS(W,'hyperlink') if value(h,'anchor').startswith('fk_toc_')]
-        self.assertEqual(links,['1. Задание:','2. Решение','2.1. Рассчитать давление','2.2. Рассчитать расход','Выводы','Список используемой литературы'])
-        for t in ('Задание:', 'Решение','Выводы','Список используемой литературы'):
+        self.assertEqual(links,['1. Задание:','2. Решение','2.1. Рассчитать давление','2.2. Рассчитать расход','Выводы','Список литературы'])
+        for t in ('Задание:', 'Решение','Выводы','Список литературы'):
             p=next(p for p in doc.getElementsByTagNameNS(W,'p') if text(p)==t)
             self.assertEqual(value(first(first(p,W,'pPr'),W,'pageBreakBefore')),'1')
         for t in ('Рассчитать давление','Рассчитать расход'):
@@ -65,4 +65,4 @@ class AutoReportTocTests(unittest.TestCase):
             self.assertEqual(value(tab,'pos'),str(PROFILE['object_width_twips']))
             self.assertEqual(value(tab),'right');self.assertEqual(value(tab,'leader'),'dot')
             offsets.add(value(first(pp,W,'ind'),'left'))
-        self.assertEqual(len(offsets),2)
+        self.assertEqual(offsets,{'0'})

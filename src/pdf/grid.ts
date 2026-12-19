@@ -2,7 +2,7 @@
  * Coordinates in rendered canvas pixels. Geometry is used only to assign
  * existing PDF text, never to OCR or infer missing values. */
 export type Box = { x0: number; y0: number; x1: number; y1: number };
-export type TextBox = Box & { text: string; id: number };
+export type TextBox = Box & { text: string; id: number; baselinePt: number };
 export type Grid = Box & { xs: number[]; ys: number[] };
 type Segment = { fixed: number; start: number; end: number; thickness: number };
 const near = (a:number,b:number,t=3) => Math.abs(a-b)<=t;
@@ -53,7 +53,7 @@ export function detectGrids(data: Uint8ClampedArray, width:number,height:number,
   }
   return result.sort((a,b)=>a.y0-b.y0||a.x0-b.x0);
 }
-export function assignGrid(grid:Grid, boxes:TextBox[]):{rows:string[][];ids:number[]} {
+export function assignGrid(grid:Grid, boxes:TextBox[], checkCell?:(cell:readonly TextBox[])=>void):{rows:string[][];ids:number[]} {
   const cells=Array.from({length:grid.ys.length-1},()=>Array.from({length:grid.xs.length-1},()=>[] as TextBox[]));
   const ids:number[]=[];
   for(const box of boxes){if(!overlaps(box,grid))continue;
@@ -65,21 +65,43 @@ export function assignGrid(grid:Grid, boxes:TextBox[]):{rows:string[][];ids:numb
     if(!assigned)throw Error('Text crosses cell boundary');ids.push(box.id);
   }
   const rows=cells.map(row=>row.map(cell=>{
-    const ordered=cell.sort((a,b)=>Math.abs(a.y0-b.y0)>3?a.y0-b.y0:a.x0-b.x0);
-    let value='', previous:TextBox|undefined;
-    for(const t of ordered){
-      if(previous){
-        const sameLine=Math.abs(t.y0-previous.y0)<=3;
-        const glyphWidth=(previous.x1-previous.x0)/Math.max(1,previous.text.length);
-        if(!sameLine || /^\s/.test(t.text) || /\s$/.test(previous.text) || t.x0-previous.x1>Math.max(1.3,glyphWidth*.45))value+=' ';
-      }
-      value+=t.text.trim();previous=t;
+    if (cell.length > 1) checkCell?.(cell);
+    // Font size changes move the top of a box, not the baseline of a
+    // number. Cluster on the original baseline before sorting each row by
+    // x; a pairwise "near enough" sort would not be transitive.
+    const lines: TextBox[][]=[];
+    for(const box of cell.sort((a,b)=>a.baselinePt-b.baselinePt)){
+      if(!Number.isFinite(box.baselinePt))throw Error('Missing PDF text baseline');
+      const last=lines.at(-1);
+      if(last && box.baselinePt-last[0].baselinePt<=.25)last.push(box);
+      else lines.push([box]);
     }
-    return value;
+    return lines.map(line=>{
+      let value='', previous:TextBox|undefined;
+      for(const t of line.sort((a,b)=>a.x0-b.x0)){
+        if(previous){
+          const glyphWidth=(previous.x1-previous.x0)/Math.max(1,previous.text.length);
+          if(/^\s/.test(t.text) || /\s$/.test(previous.text) || t.x0-previous.x1>Math.max(1.3,glyphWidth*.45))value+=' ';
+        }
+        value+=t.text.trim();previous=t;
+      }
+      return value;
+    }).join(' ');
   }));
   // Graph grids and unidentified empty frames are not tables.
   const count=rows.flat().filter(Boolean).length;
-  if(count<Math.max(2,rows.flat().length*.50)||rows.some(row=>row.every(x=>!x)))throw Error('Ambiguous or empty grid');
+  if(count<Math.max(2,rows.flat().length*.50)||rows.some(row=>row.every(x=>!x))){
+    // A fully ruled grid can contain empty rows and columns. Accept sparse
+    // measurements only with a textual header and aligned, numeric evidence.
+    // The caller must also reject unexplained ink and nonrectangular meshes.
+    const filled=rows.filter(row=>row.some(Boolean));
+    const header=rows[0];
+    const cols=header.flatMap((v,i)=>/\p{L}/u.test(v)?[i]:[]);
+    const numeric=/^[+−-]?\d+(?:[.,]\d+)?(?:[eE][+−-]?\d+)?$/;
+    if(filled.length<2||cols.length<2||!filled.slice(1).every(row=>
+      cols.filter(c=>row[c]).length>=2 && cols.some(c=>numeric.test(row[c]))
+    ))throw Error('Ambiguous or empty grid');
+  }
   return {rows,ids};
 }
 /** Check raster ink in each candidate table: no diagonal curve, illustration,

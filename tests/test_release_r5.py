@@ -40,7 +40,7 @@ class R5Regression(TestCase):
             props=first(entry,W,'pPr');self.assertEqual(value(first(props,W,'spacing'),'line'),'360');self.assertEqual(value(first(props,W,'ind'),'firstLine'),'709')
         self.assertEqual(len(locate_entries(p)),4)
         for section in p.document.getElementsByTagNameNS(W,'sectPr'):
-            self.assertEqual(value(first(section,W,'pgMar'),'footer'),'397')
+            self.assertEqual(value(first(section,W,'pgMar'),'footer'),'283')
     @skipUnless(os.environ.get('FKGOST_REAL_LAYOUT')=='lo','real LibreOffice pagination is opt-in')
     def test_real_layout_not_mocked(self):
         from scripts.process import process
@@ -48,7 +48,9 @@ class R5Regression(TestCase):
         result,_=process(self.source,'lo');p=Package(result);body=first(p.document.documentElement,W,'body')
         original=Package(self.source)
         self.assertEqual({k:v for k,v in original.parts.items() if '/media/' in k},{k:v for k,v in p.parts.items() if '/media/' in k})
-        self.assertEqual([nonempty_rows(t,True) for t in data_tables(original)],[nonempty_rows(t) for t in data_tables(p)])
+        # Native current entry point must preserve printed precision verbatim.
+        # The legacy helper's intentional rounding is checked separately above.
+        self.assertEqual([nonempty_rows(t) for t in data_tables(original)],[nonempty_rows(t) for t in data_tables(p)])
         tables,markers=mark_rows(body,p.document);groups,_=mark_layout(body,p.document)
         with LibreOffice() as office:pages=office.measure(p)
         self.assertLessEqual(pages.total,18)

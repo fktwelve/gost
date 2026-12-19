@@ -55,3 +55,56 @@ class ReportReleaseRegression(unittest.TestCase):
         self.assertEqual(_fill_cache(result, {'_TocTest': 12}, {}), 1)
         self.assertEqual([text(n) for n in children(row, W, 'hyperlink')], ['Выводы', '12'])
         self.assertTrue(text(body).endswith('11'))
+
+    def test_native_toc_pageref_inside_hyperlink(self):
+        doc = Document()
+        for line in ('Содержание', '', '', ''):
+            doc.add_paragraph(line)
+        result = Package(package(doc))
+        toc, row, cross_ref, protected = children(first(result.document.documentElement, W, 'body'), W, 'p')
+        append_field(toc, 'TOC')
+        for p, title, display in [(row, 'Выводы', '11'), (cross_ref, 'Ссылка в обычном абзаце', '11'),
+                                  (protected, 'Ссылка с нечисловым результатом', 'не изменять')]:
+            if p is not cross_ref:
+                pp = element(p, 'pPr')
+                pp.appendChild(element(pp, 'pStyle', {'val': 'TOC1'}))
+                p.appendChild(pp)
+            h = element(p, 'hyperlink', {'anchor': '_TocTest'})
+            h.appendChild(text_run(h, title))
+            r = element(h, 'r')
+            r.appendChild(element(r, 'tab'))
+            h.appendChild(r)
+            append_field(h, r'PAGEREF _TocTest \h', display)
+            p.appendChild(h)
+        self.assertEqual(_fill_cache(result, {'_TocTest': 12}, PROFILE), 1)
+        self.assertEqual(text(row), 'Выводы12')
+        self.assertEqual(text(cross_ref), 'Ссылка в обычном абзаце11')
+        self.assertEqual(text(protected), 'Ссылка с нечисловым результатомне изменять')
+        self.assertEqual(_fill_cache(result, {'_TocTest': 12}, PROFILE), 0)
+
+    def test_native_toc_pageref_end_to_end_and_repeat(self):
+        from tests.test_styles import input_with_paragraphs
+
+        source = input_with_paragraphs(
+            '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            r'<w:r><w:instrText>TOC \h</w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r></w:p>'
+            '<w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr>'
+            '<w:hyperlink w:anchor="_Toc123"><w:r><w:t>Раздел</w:t></w:r>'
+            '<w:r><w:tab/></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+            r'<w:r><w:instrText>PAGEREF _Toc123 \h</w:instrText></w:r>'
+            '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>99</w:t></w:r>'
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:hyperlink></w:p>'
+            '<w:p><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+            '<w:p><w:pPr><w:outlineLvl w:val="0"/><w:pageBreakBefore/></w:pPr>'
+            '<w:bookmarkStart w:id="1" w:name="_Toc123"/><w:r><w:t>Раздел</w:t></w:r>'
+            '<w:bookmarkEnd w:id="1"/></w:p>'
+        )
+        for _ in range(2):
+            output = format_docx(source, PROFILE)
+            source = output['bytes']
+            pkg = Package(source)
+            links = [h for h in pkg.document.getElementsByTagNameNS(W, 'hyperlink')
+                     if value(h, 'anchor') == '_Toc123']
+            self.assertEqual([text(h) for h in links], ['Раздел2'])
+            self.assertEqual(output['field_update_state'], 'estimated')

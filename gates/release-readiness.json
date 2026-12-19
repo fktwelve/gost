@@ -1,10 +1,23 @@
 {
-  "version": "full-16",
   "ready": false,
   "blockers": [
-    "Production npm/Vite build: registry DNS unavailable; Chromium navigation blocked by administrator. Real browser checks remain mandatory.",
-    "Browser PDF regional import still experimental and not equivalent to local PDF import.",
-    "Protected forms preserve source title layout and signatures; sparse-page candidates require visual acceptance.",
-    "Microsoft Word and Safari on macOS and iOS need final acceptance."
-  ]
+    "android_chrome",
+    "browser_engine",
+    "docx_private_corpus",
+    "docx_render",
+    "docx_repeat",
+    "incomplete_corpus",
+    "pdf_demo_browser",
+    "pdf_full_acceptance",
+    "production_build",
+    "python_full_suite",
+    "safari_browser",
+    "synthetic_matrix",
+    "synthetic_operations",
+    "visual_review",
+    "word_native"
+  ],
+  "core_sha256": "182f513952e35931847a1dcc1c6336300e9c507e9d999848fb64b921174a0a65",
+  "pdf_ready": false,
+  "pages_sha256": "9f0cbf6078de3a6c02b3a4f6bc433ac8c16e176336dcaa6ba18503af0742aded"
 }

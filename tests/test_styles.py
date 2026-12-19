@@ -45,6 +45,8 @@ class StyleTests(unittest.TestCase):
 
     def test_heading_prefix_across_runs_and_list_numbering(self):
         source = input_with_paragraphs('''
+<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>1. Методы</w:t></w:r></w:p>
+<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>1.1. Условия</w:t></w:r></w:p>
 <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
 <w:r><w:t>1.</w:t></w:r><w:r><w:t>2. </w:t></w:r><w:r><w:t>Результаты 12,5</w:t></w:r></w:p>
 <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="55"/></w:numPr></w:pPr>
@@ -54,7 +56,9 @@ class StyleTests(unittest.TestCase):
         first_pass = package.write()
         result = Package(first_pass)
         body = first(result.document.documentElement, W, "body")
-        spacer, heading, listing = children(body, W, "p")[:3]
+        nodes=children(body,W,"p")
+        index=next(i for i,n in enumerate(nodes) if text(n)=="Результаты 12,5")
+        spacer, heading, listing = nodes[index-1:index+2]
         self.assertEqual(text(spacer), "")
         self.assertEqual(value(first(first(spacer, W, "pPr"), W, "pStyle")), "FKBlank")
         self.assertEqual(text(heading), "Результаты 12,5")
@@ -64,3 +68,19 @@ class StyleTests(unittest.TestCase):
         self.assertEqual(len(result.dom(rel_part(result, "numbering")).getElementsByTagNameNS(W, "lvl")), 9)
         apply_styles(result, PROFILE)
         self.assertEqual(parts(BytesIO(result.write())), parts(BytesIO(first_pass)))
+
+    def test_orphan_subheading_prefix_survives_without_invented_parent(self):
+        source = input_with_paragraphs('''
+<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr>
+<w:r><w:t>1.</w:t></w:r><w:r><w:t>2. </w:t></w:r><w:r><w:t>Результаты 12,5</w:t></w:r></w:p>
+<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="55"/></w:numPr></w:pPr>
+<w:r><w:t>Настоящий список</w:t></w:r></w:p>''')
+        pkg=Package(source);apply_styles(pkg,PROFILE);first_pass=pkg.write()
+        result=Package(first_pass);body=first(result.document.documentElement,W,"body")
+        spacer,heading,listing=children(body,W,"p")[:3]
+        self.assertEqual(text(spacer),"")
+        self.assertEqual(text(heading),"1.2. Результаты 12,5")
+        self.assertEqual(value(first(first(first(heading,W,"pPr"),W,"numPr"),W,"numId")),"0")
+        self.assertEqual(value(first(first(first(listing,W,"pPr"),W,"numPr"),W,"numId")),"55")
+        apply_styles(result,PROFILE)
+        self.assertEqual(parts(BytesIO(result.write())),parts(BytesIO(first_pass)))

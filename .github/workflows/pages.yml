@@ -1,27 +1,49 @@
 name: Validate and deploy fkgost
+run-name: >-
+  ${{ github.event_name == 'push' && github.ref == 'refs/heads/review/docx-ba8440d' && 'FKGOST DOCX review + mobile and Safari QA (no deploy)' ||
+      github.event_name == 'push' && github.ref == 'refs/heads/review/safari-xcuitest-9098709' && 'FKGOST Safari native picker only (no deploy)' ||
+      github.event_name == 'push' && github.ref == 'refs/heads/review/docx-9098709' && 'FKGOST DOCX 9098709 + Android QA (no deploy)' ||
+      github.event_name == 'pull_request' && 'FKGOST review QA (no deploy)' || 'FKGOST validation / Pages' }}
 on:
   push:
-    branches: [main]
+    branches: [main, 'review/docx-9098709', 'review/safari-xcuitest-9098709', 'review/docx-ba8440d']
   pull_request:
     branches: [main]
   workflow_dispatch:
     inputs:
       publish:
-        description: Publish the validated DOCX-only build
+        description: Publish the selected release mode
         type: boolean
         required: true
         default: false
+      release_mode:
+        description: Full release or staged DOCX and PDF page copies
+        type: choice
+        required: true
+        default: pdf-demo
+        options:
+          - pdf-demo
+          - docx-only
+          - staged
 permissions:
   contents: read
 concurrency:
-  group: fkgost-${{ github.ref }}
+  group: fkgost-${{ github.ref }}-${{ github.ref != 'refs/heads/main' && github.sha || 'release' }}
   cancel-in-progress: false
 jobs:
   validate:
+    if: (github.event_name != 'push' || github.ref != 'refs/heads/review/safari-xcuitest-9098709') && !(github.event_name == 'workflow_dispatch' && inputs.release_mode == 'staged')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
+    outputs:
+      docx_writer_proof_sha256: ${{ steps.docx_gate.outputs.writer_proof_sha256 }}
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_ENABLE_PDF_DEMO: '0'
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -31,60 +53,126 @@ jobs:
           python-version: '3.12'
       - run: python scripts/audit_release.py --source
       - run: python -m pip install -r requirements-pdf.txt
+      - name: Install and verify LibreOffice Writer for validation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-liberation
+          office="$(command -v soffice || command -v libreoffice)"
+          "$office" --version
       - run: python scripts/preflight.py --json "$RUNNER_TEMP/fkgost-test-results.json"
       - run: node --experimental-strip-types scripts/test_pdf_grid.mjs
       - run: npm ci
+      - run: npm run typecheck
+      - run: node --experimental-strip-types scripts/test_worker_idle.mjs
       - run: npx playwright install --with-deps chromium webkit firefox
-      - name: Build and verify the DOCX-only Pages distribution
+      - name: Check opt-in loopback PDF preview
+        env:
+          VITE_ENABLE_PDF_PREVIEW: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/pdf-preview
         run: |
-          python - <<'PY'
-          from pathlib import Path
-          p = Path('src/ui/App.tsx')
-          src = p.read_text(encoding='utf-8')
-          changes = {
-            "    if (!input) return;": "    if (!input) return;\n    if (/\\.pdf$/i.test(input.name)) { setError('В этой версии поддерживается только DOCX.'); return; }",
-            'accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"': 'accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"',
-            'Выберите непустой DOCX или PDF до 20 МБ.': 'Выберите непустой DOCX до 20 МБ.',
-            'Перетащите DOCX или PDF сюда': 'Перетащите DOCX сюда',
-          }
-          for old, new in changes.items():
-              if src.count(old) != 1:
-                  raise SystemExit('DOCX-only source marker changed: ' + old)
-              src = src.replace(old, new)
-          p.write_text(src, encoding='utf-8')
-          PY
-          cat >> tests/browser.spec.js <<'JS'
-          test('Pages rejects PDF in picker and drop zone', async ({page}) => {
-            await page.goto('/gost/');
-            await expect(page.getByLabel('Исходный документ')).not.toHaveAttribute('accept', /pdf/);
-            const dataTransfer = await page.evaluateHandle(() => {
-              const data = new DataTransfer();
-              data.items.add(new File(['%PDF-1.4'], 'report.pdf', { type: 'application/pdf' }));
-              return data;
-            });
-            await page.locator('.dropzone').dispatchEvent('drop', {dataTransfer});
-            await expect(page.getByRole('status')).toContainText('только DOCX');
-            await expect(page.getByRole('link', {name: 'Скачать DOCX'})).toHaveCount(0);
-          });
-          JS
-          npm run typecheck
           npm run build
-          python scripts/audit_release.py --dist
-          npx playwright test tests/browser.spec.js --grep "format and download|reject invalid DOCX|approved light palette|Pages rejects PDF" --retries=1
+          npx playwright test tests/browser-pdf.spec.js
+      - name: Rebuild public DOCX-only distribution
+        run: npm run build
+      - run: python scripts/audit_release.py --dist
+      - name: Record the exact DOCX-only validation artifact
+        run: |
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/fkgost-pages-docx-only.json" --release-mode docx-only
+          node --input-type=module -e "import { embeddedCore } from './scripts/embedded_core.mjs'; embeddedCore()"
+      - name: Check the DOCX-only control
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/default
+        run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js tests/browser-options.spec.js tests/browser-captions.spec.js tests/browser-toc-first-pass.spec.js tests/browser-demo.spec.js --project=chromium --project=webkit
+      # Avoid parallel Pyodide startup in Firefox competing for the runner CPU.
+      # Keep the same files, real downloads, assertions and time limits.
+      - name: Check the same DOCX-only control in isolated Firefox
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/default-firefox
+        run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js tests/browser-options.spec.js tests/browser-captions.spec.js tests/browser-toc-first-pass.spec.js tests/browser-demo.spec.js --project=firefox --workers=1
+      - name: Measure browser performance
+        env:
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/bench
+        run: npx playwright test tests/browser-bench.spec.js --project=chromium
+      - name: Check that validation did not modify the DOCX-only build
+        run: python -m scripts.pages_artifact check "$RUNNER_TEMP/fkgost-pages-docx-only.json" --release-mode docx-only
+      - name: Build the final two-tab Pages candidate and record every byte
+        env:
+          VITE_ENABLE_PDF_DEMO: '1'
+        run: |
+          npm run build
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/fkgost-pages.json"
+          node --input-type=module -e "import { embeddedCore } from './scripts/embedded_core.mjs'; embeddedCore()"
+      - name: Check both tabs on the final Pages files in all three browsers
+        env:
+          VITE_ENABLE_PDF_DEMO: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/demo
+        run: npx playwright test tests/browser.spec.js tests/browser-pdf.spec.js tests/browser-options.spec.js tests/browser-captions.spec.js tests/browser-toc-first-pass.spec.js tests/browser-demo.spec.js tests/browser-demo-guards.spec.js
+      - name: Check reproducible PDF demo downloads
+        env:
+          VITE_ENABLE_PDF_DEMO: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/demo-zip-repeat
+        run: npx playwright test tests/browser-pdf-zip-repeat.spec.js --project=chromium
+      - name: Check tagged Writer continuation and separate-table refusals
+        env:
+          VITE_ENABLE_PDF_DEMO: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/demo-writer
+        run: npx playwright test tests/browser-writer-multipage.spec.js --workers=1
+      - name: Measure performance again on the final Pages build
+        env:
+          VITE_ENABLE_PDF_DEMO: '1'
+          PLAYWRIGHT_HTML_OUTPUT_DIR: playwright-report/demo-bench
+        run: npx playwright test tests/browser-bench.spec.js --project=chromium
+      - name: Check that validation did not modify the final build
+        run: python -m scripts.pages_artifact check "$RUNNER_TEMP/fkgost-pages.json"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: validation-results
           path: |
             ${{ runner.temp }}/fkgost-test-results.json
+            ${{ runner.temp }}/fkgost-pages.json
+            ${{ runner.temp }}/fkgost-pages-docx-only.json
             playwright-report/
           if-no-files-found: warn
+      - name: Require complete release evidence for the built artifact
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.release_mode == 'pdf-demo' && github.ref == 'refs/heads/main'
+        run: |
+          python scripts/audit_release.py --publish
+          python -m scripts.release_gate gates/release-evidence.json
+          python -m scripts.pages_artifact publish "$RUNNER_TEMP/fkgost-pages.json"
+      - name: Restore and verify the admitted DOCX-only artifact
+        id: docx_gate
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.release_mode == 'docx-only' && github.ref == 'refs/heads/main'
+        env:
+          VITE_ENABLE_PDF_DEMO: '0'
+          VITE_ENABLE_PDF_PREVIEW: '0'
+        run: |
+          python scripts/audit_release.py --publish --release-mode docx-only
+          if python -c 'import json,sys; from scripts.writer_release_proof import POLICY; sys.exit(json.load(open("gates/release-docx-only-readiness.json")).get("docx_compatibility") != POLICY)'; then
+            sudo apt-get install -y --no-install-recommends python3-uno
+          fi
+          npm run build
+          node --input-type=module -e "import { embeddedCore } from './scripts/embedded_core.mjs'; embeddedCore()"
+          # Stock packages in the GitHub-hosted VM; do not inherit custom renderer wrappers.
+          FKGOST_SOFFICE=/usr/bin/soffice FKGOST_UNO_PYTHON=/usr/bin/python3 FKGOST_UNO_PORT= \
+            python -m scripts.pages_artifact publish "$RUNNER_TEMP/fkgost-pages-docx-only.json" --release-mode docx-only \
+              --writer-proof-out "$RUNNER_TEMP/fkgost-writer-compatibility.json"
+          if test -f "$RUNNER_TEMP/fkgost-writer-compatibility.json"; then
+            sha=$(sha256sum "$RUNNER_TEMP/fkgost-writer-compatibility.json" | cut -d' ' -f1)
+            printf 'writer_proof_sha256=%s\n' "$sha" >>"$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: steps.docx_gate.outputs.writer_proof_sha256 != ''
+        with:
+          name: fkgost-docx-writer-compatibility
+          path: ${{ runner.temp }}/fkgost-writer-compatibility.json
+          if-no-files-found: error
       - uses: actions/upload-pages-artifact@v3
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish && (inputs.release_mode == 'pdf-demo' || inputs.release_mode == 'docx-only') && github.ref == 'refs/heads/main'
         with:
           path: dist
   deploy:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && (inputs.release_mode == 'pdf-demo' || inputs.release_mode == 'docx-only') && github.ref == 'refs/heads/main'
     needs: validate
     runs-on: ubuntu-latest
     permissions:
@@ -95,6 +183,528 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+      - if: inputs.release_mode == 'pdf-demo'
+        run: python3 scripts/audit_release.py --publish
+      - uses: actions/download-artifact@v4
+        if: inputs.release_mode == 'docx-only' && needs.validate.outputs.docx_writer_proof_sha256 != ''
+        with:
+          name: fkgost-docx-writer-compatibility
+          path: ${{ runner.temp }}/writer-proof
+      - if: inputs.release_mode == 'docx-only'
+        env:
+          FKGOST_WRITER_PROOF_SHA: ${{ needs.validate.outputs.docx_writer_proof_sha256 }}
+        run: |
+          python3 scripts/audit_release.py --publish --release-mode docx-only
+          python3 -m scripts.writer_release_proof --verify-handoff "$RUNNER_TEMP/writer-proof/fkgost-writer-compatibility.json"
       - uses: actions/configure-pages@v5
       - id: deployment
         uses: actions/deploy-pages@v4
+  verify_public_pages:
+    name: Verify published bytes and download a test DOCX
+    needs: [validate, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: validation-results
+          path: ${{ runner.temp }}/fkgost-validation
+      - uses: actions/download-artifact@v4
+        if: inputs.release_mode == 'docx-only' && needs.validate.outputs.docx_writer_proof_sha256 != ''
+        with:
+          name: fkgost-docx-writer-compatibility
+          path: ${{ runner.temp }}/writer-proof
+      - run: python -m pip install -r requirements-pdf.txt
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Match the admitted manifest and test the public browser flow
+        env:
+          RELEASE_MODE: ${{ inputs.release_mode }}
+          FKGOST_WRITER_PROOF_SHA: ${{ needs.validate.outputs.docx_writer_proof_sha256 }}
+        run: |
+          set -euo pipefail
+          proof_args=()
+          case "$RELEASE_MODE" in
+            docx-only)
+              name=fkgost-pages-docx-only.json
+              proof_args=(--writer-proof "$RUNNER_TEMP/writer-proof/fkgost-writer-compatibility.json")
+              ;;
+            pdf-demo) name=fkgost-pages.json ;;
+            *) exit 2 ;;
+          esac
+          mapfile -t manifests < <(find "$RUNNER_TEMP/fkgost-validation" -name "$name" -type f)
+          test "${#manifests[@]}" -eq 1
+          python -m scripts.verify_live_pages "${manifests[0]}" --mode "$RELEASE_MODE" --output "$RUNNER_TEMP/fkgost-public-smoke" "${proof_args[@]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: public-pages-smoke
+          path: ${{ runner.temp }}/fkgost-public-smoke
+          if-no-files-found: ignore
+  staged_pages:
+    name: Publish DOCX and PDF page copies
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.release_mode == 'staged' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    env:
+      VITE_ENABLE_PDF_DEMO: '1'
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_PDF_COPY_ONLY: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/audit_release.py --source
+      - run: python -m pip install -r requirements-pdf.txt
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: python scripts/audit_release.py --dist
+      - run: python -m scripts.pages_artifact record "$RUNNER_TEMP/staged-pages.json" --release-mode pdf-demo
+      - run: npx playwright install --with-deps chromium webkit
+      - name: Test staged DOCX and complete PDF copies
+        run: |
+          npx playwright test tests/browser.spec.js tests/browser-toc-first-pass.spec.js --project=chromium --project=webkit
+          npx playwright test tests/browser-demo.spec.js --project=chromium --project=webkit -g 'complete Word page copy'
+      - run: python -m scripts.pages_artifact check "$RUNNER_TEMP/staged-pages.json" --release-mode pdf-demo
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+      - id: deployment
+        uses: actions/deploy-pages@v4
+      - name: Verify published inventory and real downloads
+        run: |
+          python - "$RUNNER_TEMP/staged-pages.json" <<'PY'
+          import json, sys, time
+          from scripts.verify_live_pages import verify_all
+          from pathlib import Path
+          pin = json.loads(Path(sys.argv[1]).read_text())
+          for attempt in range(12):
+              try:
+                  verify_all(pin["files"], pin["bytes"])
+                  break
+              except (OSError, ValueError):
+                  if attempt == 11:
+                      raise
+                  time.sleep(10)
+          PY
+          npx playwright test --config scripts/live_smoke.config.mjs tests/browser.spec.js -g 'format and download locally with CPython parity'
+          npx playwright test --config scripts/live_smoke.config.mjs tests/browser-demo.spec.js -g 'complete Word page copy'
+  review_docx_safari:
+    name: Safari real macOS review (DOCX-only; never deploys)
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'
+    runs-on: macos-15-intel
+    concurrency:
+      group: fkgost-docx-safari-${{ github.head_ref }}
+      cancel-in-progress: false
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_ENABLE_PDF_DEMO: '0'
+    steps:
+      - name: Require an ephemeral GitHub-hosted Intel Mac
+        run: |
+          test "${{ runner.environment }}" = "github-hosted"
+          test "$(uname -m)" = x86_64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          sw_vers
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build exact DOCX-only snapshot
+        working-directory: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          python -m pip install -r requirements-pdf.txt
+          npm ci
+          npm run build
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/safari-pages.json" --release-mode docx-only
+      - name: Enable Apple WebDriver on the ephemeral test VM only
+        run: |
+          /usr/bin/safaridriver --version
+          sudo /usr/bin/safaridriver --enable
+      - name: Safari real upload, physical download and PDF-off check
+        working-directory: candidate
+        run: |
+          python ../scripts/safari_docx_qa.py --manifest "$RUNNER_TEMP/safari-pages.json" --out "$RUNNER_TEMP/safari-review"
+          test -s "$RUNNER_TEMP/safari-review/evidence.json"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/safari-pages.json" --release-mode docx-only
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-safari-docx-only-review
+          path: |
+            ${{ runner.temp }}/safari-pages.json
+            ${{ runner.temp }}/safari-review/evidence.json
+          if-no-files-found: error
+
+  # Historical one-shot macOS 15 check, still scoped to the original PR update only.
+  review_docx_safari_intel:
+    name: Safari macOS 15 Intel review (DOCX-only; never deploys)
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+      github.repository == 'fktwelve/gost' && github.event.repository.visibility == 'public' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.number == 4 && github.head_ref == 'review/v14-final-vector' &&
+      github.event.before == '059e8b21474a51f75a2b5cffbd007eae51501b4a'
+    runs-on: macos-15-intel
+    concurrency:
+      group: fkgost-docx-safari-intel-${{ github.head_ref }}
+      cancel-in-progress: false
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_ENABLE_PDF_DEMO: '0'
+    steps:
+      - name: Require an ephemeral GitHub-hosted Intel Mac
+        run: |
+          test "${{ runner.environment }}" = "github-hosted"
+          test "$(uname -m)" = x86_64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          sw_vers
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          sparse-checkout: scripts/safari_docx_qa.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: candidate/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build exact DOCX-only snapshot
+        working-directory: candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          python -m pip install -r requirements-pdf.txt
+          npm ci
+          npm run build
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/safari-pages.json" --release-mode docx-only
+      - name: Enable Apple WebDriver on the ephemeral test VM only
+        run: |
+          /usr/bin/safaridriver --version
+          sudo /usr/bin/safaridriver --enable
+      - name: Safari real upload, physical download and PDF-off check
+        working-directory: candidate
+        run: |
+          python ../scripts/safari_docx_qa.py --manifest "$RUNNER_TEMP/safari-pages.json" --out "$RUNNER_TEMP/safari-review"
+          test -s "$RUNNER_TEMP/safari-review/evidence.json"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/safari-pages.json" --release-mode docx-only
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-intel-safari-docx-only-review
+          path: |
+            ${{ runner.temp }}/safari-pages.json
+            ${{ runner.temp }}/safari-review/evidence.json
+          if-no-files-found: error
+
+  android-qa:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.repository == 'fktwelve/gost' && github.event.number == 6 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/docx-ba8440d') ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector') ||
+      (github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
+      (github.ref == 'refs/heads/review/docx-9098709' || github.ref == 'refs/heads/review/docx-ba8440d') && !github.event.deleted)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_ENABLE_PDF_DEMO: '0'
+      FKGOST_NATIVE_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+      FKGOST_NATIVE_REVIEW_REF: ${{ github.event_name == 'pull_request' && format('refs/heads/{0}', github.head_ref) || github.ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FKGOST_NATIVE_HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Freeze exact DOCX-only candidate
+        run: |
+          set -euxo pipefail
+          test "$(git rev-parse HEAD)" = "$FKGOST_NATIVE_HEAD_SHA"
+          python -m pip install -r requirements-pdf.txt
+          npm ci
+          npm run typecheck
+          npm run build
+          case "$GITHUB_EVENT_NAME:$GITHUB_REPOSITORY:$FKGOST_NATIVE_REVIEW_REF" in
+            push:fktwelve/gost:refs/heads/review/docx-ba8440d|pull_request:fktwelve/gost:refs/heads/review/docx-ba8440d)
+              read -r pages core < <(python -I - "$FKGOST_NATIVE_REVIEW_REF" <<'PYTHON'
+          import json, re, sys
+          from pathlib import Path
+          pin = json.loads(Path("gates/browser-review-pin.json").read_text(encoding="utf-8"))
+          values = [pin["pages_sha256"], pin["core_sha256"]]
+          if pin["branch"] != sys.argv[1] or not all(re.fullmatch(r"[0-9a-f]{64}", v) for v in values):
+              raise SystemExit("Unexpected Android QA pin")
+          print(*values)
+          PYTHON
+          )
+              ;;
+            push:fktwelve/gost:refs/heads/review/docx-9098709)
+              pages="90987090108f1253bdb6d8b396ecd5f8b3e1338cf7ad607d0cfa0b45766f40c1"
+              core="706f48a6160e452926459f1883be575235deabd31d6f57ca8f15e7c7885fa55e"
+              ;;
+            pull_request:*:refs/heads/review/v14-final-vector)
+              pages="158743857aacc64a4b83adeb1bdf99b6bef13f3757e10bfcb1e5ea80ee5a7f34"
+              core="7c53e91cb7952df24ce9ffd59bb9b799ce7b32c07c51916c718492b12181c26f"
+              ;;
+            *) echo "Unexpected Android QA target" >&2; exit 1 ;;
+          esac
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/android-pages.json" --release-mode docx-only
+          python -I - "$RUNNER_TEMP/android-pages.json" "$pages" "$core" <<'PYTHON'
+          import json, sys
+          from pathlib import Path
+          actual = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          if actual["pages_sha256"] != sys.argv[2] or actual["core_sha256"] != sys.argv[3]:
+              raise SystemExit("Android QA needs the exact pinned Pages and core hashes")
+          PYTHON
+      - name: Boot genuine Android SDK emulator (not a physical phone)
+        run: |
+          set -euxo pipefail
+          test -c /dev/kvm
+          sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          test -r /dev/kvm && test -w /dev/kvm
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_SDK_ROOT="$ANDROID_HOME"
+          ANDROID_CLI="$ANDROID_HOME/cmdline-tools/latest/bin"
+          test -x "$ANDROID_CLI/sdkmanager"
+          test -x "$ANDROID_CLI/avdmanager"
+          export PATH="$ANDROID_CLI:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          printf '%s\n' "$ANDROID_CLI" "$ANDROID_HOME/platform-tools" "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+          IMAGE='system-images;android-35;google_apis_playstore;x86_64'
+          sdkmanager --install "$IMAGE"
+          # Use the standard SDK home and explicitly specify a Play-capable Pixel profile.
+          unset ANDROID_USER_HOME ANDROID_SDK_HOME
+          export ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager list device > "$RUNNER_TEMP/android-device-profiles.txt"
+          grep -E '"pixel_7_pro"' "$RUNNER_TEMP/android-device-profiles.txt"
+          printf 'no\n' | avdmanager --verbose create avd --force --name fkgost_android_qa --package "$IMAGE" --device pixel_7_pro
+          test -f "$ANDROID_AVD_HOME/fkgost_android_qa.avd/config.ini"
+          test -f "$ANDROID_AVD_HOME/fkgost_android_qa.ini"
+          emulator -list-avds | grep -Fx fkgost_android_qa
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libpulse0
+          EMULATOR_QEMU="$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64"
+          test -x "$EMULATOR_QEMU"
+          # The SDK launcher adds its own Qt and emulator library paths;
+          # bare ldd on the internal QEMU binary would miss bundled libraries.
+          if ! emulator -version; then
+            ldd "$EMULATOR_QEMU"
+            exit 1
+          fi
+          emulator -accel-check
+          adb start-server
+          ANDROID_LOG="$RUNNER_TEMP/android-emulator.log"
+          emulator -avd fkgost_android_qa -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -wipe-data -gpu swiftshader >"$ANDROID_LOG" 2>&1 &
+          if ! timeout 240 adb -s emulator-5554 wait-for-device; then
+            adb devices -l
+            tail -n 100 "$ANDROID_LOG"
+            exit 1
+          fi
+          for i in $(seq 1 90); do
+            [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" != 1 ] || break
+            sleep 2
+          done
+          if [ "$(adb -s emulator-5554 shell getprop sys.boot_completed | tr -d '\r')" != 1 ]; then
+            adb devices -l
+            tail -n 100 "$ANDROID_LOG"
+            exit 1
+          fi
+          adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+          adb -s emulator-5554 shell wm dismiss-keyguard
+          adb -s emulator-5554 shell pm path com.android.chrome | grep '^package:'
+          echo 'ANDROID_SERIAL=emulator-5554' >> "$GITHUB_ENV"
+      - name: Android Chrome, real picker and real native download, PDF off
+        run: |
+          set -euxo pipefail
+          node node_modules/vite/bin/vite.js preview --host 127.0.0.1 --port 4173 --strictPort >"$RUNNER_TEMP/android-local-vite.log" 2>&1 &
+          p=$!
+          trap 'kill "$p" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:4173/gost/ > /dev/null; then break; fi
+            sleep 1
+          done
+          node scripts/android-docx-qa.mjs "$RUNNER_TEMP/android-protocol"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/android-pages.json" --release-mode docx-only
+          cat "$RUNNER_TEMP/android-protocol/android-proof.json"
+
+  safari-xcuitest:
+    if: >-
+      (github.event_name == 'pull_request' && github.event.action == 'synchronize' && github.repository == 'fktwelve/gost' && github.event.number == 6 && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/docx-ba8440d') ||
+      (github.event_name == 'push' && github.repository == 'fktwelve/gost' &&
+      (github.ref == 'refs/heads/review/safari-xcuitest-9098709' || github.ref == 'refs/heads/review/docx-ba8440d') && !github.event.deleted)
+    name: Safari macOS native picker and download (not release approval)
+    runs-on: macos-15-intel
+    timeout-minutes: 16
+    permissions:
+      contents: read
+    env:
+      VITE_ENABLE_PDF_PREVIEW: '0'
+      VITE_ENABLE_PDF_DEMO: '0'
+      FKGOST_NATIVE_HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - name: Require stock GitHub-hosted Intel Mac with XCTest already available
+        run: |
+          test "${{ runner.environment }}" = "github-hosted"
+          test "$(uname -m)" = x86_64
+          test "$(sw_vers -productVersion | cut -d. -f1)" = 15
+          /usr/bin/automationmodetool 2>&1 | grep -F 'DOES NOT REQUIRE'
+          xcodebuild -version
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.FKGOST_NATIVE_HEAD_SHA }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build and freeze the DOCX-only candidate
+        run: |
+          test "$(git rev-parse HEAD)" = "$FKGOST_NATIVE_HEAD_SHA"
+          python -m pip install -r requirements-pdf.txt
+          npm ci
+          npm run build
+          python -m scripts.pages_artifact record "$RUNNER_TEMP/picker-pages.json" --release-mode docx-only
+          node --input-type=module -e "import { embeddedCore } from './scripts/embedded_core.mjs'; embeddedCore()"
+      - name: Native Safari normal file chooser and physical DOCX download
+        env:
+          FKGOST_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          python -m scripts.safari_picker_probe --manifest "$RUNNER_TEMP/picker-pages.json" --out "$RUNNER_TEMP/picker-audit"
+          test -s "$RUNNER_TEMP/picker-audit/docx-smoke.json"
+          python -m scripts.pages_artifact check "$RUNNER_TEMP/picker-pages.json" --release-mode docx-only
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-safari-picker-probe
+          path: |
+            ${{ runner.temp }}/picker-pages.json
+            ${{ runner.temp }}/picker-audit/docx-smoke.json
+          if-no-files-found: error
+          retention-days: 7
+
+  # Temporary PR #6 diagnostics. Not used by validate, deploy, or verification.
+  writer_diagnostics:
+    name: Optional Writer PDF diagnostics
+    if: >-
+      github.event_name == 'pull_request' && github.event.action == 'synchronize' &&
+      github.repository == 'fktwelve/gost' &&
+      github.event.number == 6 &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.head.ref == 'review/docx-ba8440d' &&
+      github.event.after == github.event.pull_request.head.sha
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify the exact review revision
+        env:
+          REVIEW_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          [[ "$REVIEW_HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$REVIEW_HEAD_SHA"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -r requirements-pdf.txt
+      - name: Install the same stock Writer and font as validation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-writer fonts-liberation
+          soffice --version
+          dpkg-query -W libreoffice-writer fonts-liberation
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium webkit firefox
+      # This job's dist is loopback-only, and is not recorded or uploaded.
+      - name: Run existing Writer assertions against synthetic inputs
+        env:
+          VITE_ENABLE_PDF_DEMO: '1'
+          VITE_ENABLE_PDF_PREVIEW: '0'
+          VITE_FKGOST_WRITER_QA: '1'
+          FKGOST_WRITER_DIAGNOSTICS: '1'
+        run: |
+          npm run build
+          npx playwright test tests/browser-writer-multipage.spec.js --workers=1 --reporter=line --output "$RUNNER_TEMP/writer-diagnostics"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: writer-diagnostics-${{ github.event.pull_request.head.sha }}
+          path: |
+            ${{ runner.temp }}/writer-diagnostics/**/synthetic-writer-normal.pdf
+            ${{ runner.temp }}/writer-diagnostics/**/writer-diagnostics.json
+          if-no-files-found: ignore
+          retention-days: 1

@@ -6,7 +6,16 @@ import re
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
+RELEASE_FILES = {
+    "pdf-demo": ("release-evidence.json", "release-readiness.json"),
+    "docx-only": ("release-docx-only-evidence.json", "release-docx-only-readiness.json"),
+}
 ALLOW = {
+    "tests/browser-demo.spec.js", "tests/browser-demo-guards.spec.js",
+    "tests/browser-writer-multipage.spec.js", "tests/browser-pdf-zip-repeat.spec.js",
+    "src/pdf/long-writer-table.ts", "src/pdf/writer-classic.ts", "src/pdf/writer-table-identity.ts",
+    "tests/browser-toc-first-pass.spec.js",
+    "tests/browser-options.spec.js", "tests/browser-captions.spec.js",
     ".gitignore", ".nvmrc", ".github/workflows/pages.yml", "README.md",
     "index.html", "package.json", "package-lock.json", "playwright.config.js",
     "tsconfig.json", "vite.config.js", "profiles/default.json", "requirements-pdf.txt",
@@ -87,6 +96,7 @@ if __name__ == "__main__":
     parser.add_argument("--source", action="store_true")
     parser.add_argument("--dist", action="store_true")
     parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--release-mode", choices=RELEASE_FILES, default="pdf-demo")
     args = parser.parse_args()
     if not (args.source or args.dist or args.publish):
         parser.error("Choose --source, --dist or --publish")
@@ -96,7 +106,10 @@ if __name__ == "__main__":
         audit_dist()
 
     if args.publish:
-        gate = json.loads((ROOT / 'gates/release-readiness.json').read_text(encoding='utf-8'))
+        gate = json.loads((ROOT / "gates" / RELEASE_FILES[args.release_mode][1]).read_text(encoding="utf-8"))
         if gate.get('ready') is not True or gate.get('blockers'):
             raise SystemExit('Release blocked: ' + '; '.join(gate.get('blockers', [])))
+        if args.release_mode == "docx-only":
+            if gate.get("release_mode") != "docx-only" or gate.get("pdf_ready") is not False or gate.get("blockers") != []:
+                raise SystemExit("Release blocked: mismatched DOCX-only readiness")
         print('Manual release readiness gate: approved')

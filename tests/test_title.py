@@ -18,7 +18,7 @@ TITLE = {"faculty": "Факультет испытаний", "department": "Ка
 def formatted(source):
     package = Package(source)
     styles = apply_styles(package, PROFILE)
-    pagination(package, styles, add_title(package, styles, TITLE))
+    pagination(package, styles, add_title(package, styles, TITLE), PROFILE)
     return package.write()
 
 

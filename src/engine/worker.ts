@@ -16,14 +16,17 @@ async function initialize() {
   }
   py.runPython(`
 import json
-from fkgost.autonomous import analyze, format_docx
+from fkgost.autonomous import analyze
+from fkgost.web_export import format_site_docx
 from fkgost.opc import PackageError
 
 def fkgost_job(operation, source, profile, options):
     try:
         if operation == "analyze":
             return json.dumps(analyze(bytes(source), json.loads(profile))), None
-        result = format_docx(bytes(source), json.loads(profile), json.loads(options))
+        result = format_site_docx(bytes(source), json.loads(profile), json.loads(options))
+        if result.get("independent_acceptance", {}).get("status") == "FAIL":
+            raise PackageError("Независимая проверка выявила изменение защищённых данных. Выдача файла остановлена; исходник не изменён.")
         output = result.pop("bytes")
         return json.dumps(result), output
     except PackageError as error:

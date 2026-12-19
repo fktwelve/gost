@@ -13,14 +13,15 @@ function fixture(info) {
   return input;
 }
 
-test('format and download locally with CPython parity', async ({ page }, info) => {
+test('format and download locally with CPython parity', async ({ page, baseURL }, info) => {
   const input = fixture(info);
   const output = info.outputPath('download.docx');
   const expected = info.outputPath('cpython.docx');
+  const allowedBase = new URL('/gost/', baseURL).href;
   const unexpected = [];
   const pageErrors = [];
   page.on('request', request => {
-    if (!request.url().startsWith('http://127.0.0.1:4173/gost/') ||
+    if (!request.url().startsWith(allowedBase) ||
         request.method() !== 'GET' || request.postData() || request.url().includes('synthetic')) {
       unexpected.push(request.url());
     }
@@ -28,17 +29,17 @@ test('format and download locally with CPython parity', async ({ page }, info) =
   page.on('pageerror', error => pageErrors.push(error.message));
   await page.goto('/gost/');
   await page.getByLabel('Исходный документ').setInputFiles(input);
-  const action = page.getByRole('button', { name: 'Оформить документ' });
-  await expect(action).toBeEnabled({ timeout: 20_000 });
-  await action.click();
+
   const link = page.getByRole('link', { name: 'Скачать DOCX' });
-  await expect(link).toBeVisible({ timeout: 20_000 });
+  // Firefox in the 2-core CI can initialize Pyodide under parallel load
+  // slower than 20 s; keep this below the product's 90 s watchdog.
+  await expect(link).toBeVisible({ timeout: 60_000 });
   const resultPromise = page.waitForEvent('download');
   await link.click();
   const result = await resultPromise;
-  expect(result.suggestedFilename()).toBe('synthetic_fkgost-full-14.docx');
+  expect(result.suggestedFilename()).toBe('synthetic_fkgost-full16-next.docx');
   await result.saveAs(output);
-  execFileSync('python3', ['-m', 'scripts.process', input, expected, '--backend', 'estimate']);
+  execFileSync('python3', ['-m', 'scripts.process', input, expected, '--backend', 'estimate', '--blank-title']);
   execFileSync('python3', ['-m', 'tests.synthetic', '--semantic', output, expected]);
   execFileSync('python3', ['-m', 'engine_py.fkgost.cli', 'validate', input, output], { stdio: 'inherit' });
   expect(unexpected).toEqual([]);
@@ -53,17 +54,41 @@ test('reject invalid DOCX, cancel a job and retry successfully', async ({ page }
   });
   await expect(page.getByRole('status')).toContainText('Не удалось прочитать ZIP-пакет DOCX', { timeout: 20_000 });
   await page.getByRole('button', { name: 'Убрать' }).click();
-  let pending;
-  await page.route('**/runtime-0.27.0/pyodide.mjs', route => {
-    pending = route;
-  }, { times: 1 });
+  // Pause the first valid worker job at the page/worker boundary. Network
+  // routing of an import inside a worker is not reliable across browsers.
+  // The replacement job still uses a real worker and Pyodide end to end.
+  await page.evaluate(() => {
+    const NativeWorker = globalThis.Worker;
+    const probe = globalThis.__fkgostWorkerProbe = { posted: 0, terminated: 0, forwarded: 0 };
+    let created = 0;
+    globalThis.Worker = class extends NativeWorker {
+      constructor(...args) {
+        super(...args);
+        this.hold = ++created === 1;
+      }
+      postMessage(...args) {
+        probe.posted++;
+        if (!this.hold) {
+          probe.forwarded++;
+          return super.postMessage(...args);
+        }
+      }
+      terminate() {
+        probe.terminated++;
+        return super.terminate();
+      }
+    };
+  });
   await page.getByLabel('Исходный документ').setInputFiles(input);
+  const probe = () => page.evaluate(() => globalThis.__fkgostWorkerProbe);
+  await expect.poll(probe, { timeout: 20_000 }).toEqual({ posted: 1, terminated: 0, forwarded: 0 });
   const cancel = page.getByRole('button', { name: 'Отменить' });
   await expect(cancel).toBeVisible();
   await cancel.click();
-  await pending?.abort().catch(() => undefined);
-  await page.getByRole('button', { name: 'Повторить анализ' }).click();
-  await expect(page.getByRole('button', { name: 'Оформить документ' })).toBeEnabled({ timeout: 20_000 });
+  await expect.poll(probe).toEqual({ posted: 1, terminated: 1, forwarded: 0 });
+  await page.getByRole('button', { name: 'Повторить обработку' }).click();
+  await expect(page.getByRole('link', { name: 'Скачать DOCX' })).toBeVisible({ timeout: 40_000 });
+  await expect.poll(probe).toEqual({ posted: 2, terminated: 1, forwarded: 1 });
 });
 
 test('responsive layout and keyboard access', async ({ page, browserName }) => {
@@ -78,9 +103,11 @@ test('responsive layout and keyboard access', async ({ page, browserName }) => {
     await page.keyboard.press(nextControl);
   }
   await expect(picker).toBeFocused();
-  const chooser = page.waitForEvent('filechooser');
-  await page.keyboard.press('Enter');
-  await (await chooser).setFiles([]);
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser', { timeout: 10_000 }),
+    picker.press('Enter'),
+  ]);
+  await chooser.setFiles([]);
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await expect(page.getByRole('heading', { name: 'Оформление отчётов Word' })).toBeVisible();
 });
@@ -92,10 +119,11 @@ test('approved light palette and clean header survive OS theme and viewport chan
   await expect(header).toBeVisible();
   await expect(header).not.toContainText('Обработка на устройстве');
   await expect(header).not.toContainText(/full-\d+/);
+  await expect(page.locator('.card.preferences')).toHaveCount(0);
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await page.setViewportSize({ width, height });
     const palette = () => page.evaluate(() => {
-      const selectors = ['html', 'body', '#root', '.topbar', '.intro', '.card.document', '.card.preferences', '.dropzone'];
+      const selectors = ['html', 'body', '#root', '.topbar', '.intro', '.card.document', '.dropzone'];
       return selectors.map(selector => {
         const node = document.querySelector(selector);
         if (!node) throw new Error('Missing layout node: ' + selector);
@@ -106,8 +134,8 @@ test('approved light palette and clean header survive OS theme and viewport chan
     await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
     const light = await palette();
     for (const index of [0, 1, 2]) expect(light[index][0]).toBe('rgb(245, 247, 251)');
-    for (const index of [3, 5, 6]) expect(light[index][0]).toBe('rgb(255, 255, 255)');
-    expect(light[7][0]).toBe('rgb(244, 248, 255)');
+    for (const index of [3, 5]) expect(light[index][0]).toBe('rgb(255, 255, 255)');
+    expect(light[6][0]).toBe('rgb(244, 248, 255)');
     await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
     expect(await palette()).toEqual(light);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);

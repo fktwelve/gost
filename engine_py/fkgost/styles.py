@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
-from .analyze import analyze_package, text
+from .analyze import analyze_package, directly_bold_heading, text
 from .opc import M, W, children, first
 from .word import attr, element, ensure, insert, related_xml, remove, save, value
 
@@ -34,13 +34,14 @@ def style_specs(profile):
         "FKUnnumbered": ParagraphStyle("Заголовок без номера", "center", line=heading_line, bold=True, outline=0, keep_next=True, new_page=True),
         "FKUnnumberedSub": ParagraphStyle("Подзаголовок без номера", "center", line=heading_line, bold=True, outline=1, keep_next=True),
         "FKTitleUniversity": ParagraphStyle("Титульник - университет", "center", size=32, line=360),
-        "FKTitleWork": ParagraphStyle("Титульник - вид работы", "center", line=360, bold=True),
+        "FKTitleWork": ParagraphStyle("Титульник - вид работы", "center", size=profile["font_half_points"], line=360, bold=True),
+        "FKTitleTopic": ParagraphStyle("Титульник - тема", "center", size=profile["font_half_points"], line=360),
         "FKTitleMain": ParagraphStyle("Титульник - основной", "center", line=360),
         "FKTitlePerson": ParagraphStyle("Титульник - исполнитель", "right", line=360),
         "FKTitleCity": ParagraphStyle("Титульник - город и год", "center", line=360),
         "FKTitleSpacer": ParagraphStyle("Титульник - компактный интервал", "center", size=4, line=40),
         "FKTitleBlank": ParagraphStyle("Титульник - пустой абзац", "center", line=360),
-        "FKTOCHeader": ParagraphStyle("Содержание - заголовок", "left", line=360, bold=True, keep_next=True),
+        "FKTOCHeader": ParagraphStyle("Содержание - заголовок", "center", line=360, bold=True, keep_next=True),
         "FKCellText": ParagraphStyle("Таблица - текст", "center", size=profile["font_half_points"]),
         "FKCellNumber": ParagraphStyle("Таблица - числа", "center", size=profile["font_half_points"]),
         "FKCellHeader": ParagraphStyle("Таблица - шапка", "center", size=profile["font_half_points"]),
@@ -51,7 +52,7 @@ def style_specs(profile):
         "FKFigureCaption": ParagraphStyle("Подпись рисунка", "center"),
         "FKEquation": ParagraphStyle("Формула", "left"),
         "FKEquationExplanation": ParagraphStyle("Пояснение к формуле", "both"),
-        "FKBibliography": ParagraphStyle("Список литературы", "both", indent, line=360),
+        "FKBibliography": ParagraphStyle("Список литературы", "left", indent, line=360),
         "FKAppendix": ParagraphStyle("Приложение", "center", line=heading_line, bold=True, outline=0, keep_next=True, new_page=True),
         "FKPage": ParagraphStyle("Номер страницы", "center"),
         "FKBlank": ParagraphStyle("Пустой абзац", "left"),
@@ -61,7 +62,7 @@ def style_specs(profile):
             f"Заголовок {level}", "center", line=heading_line, bold=True, outline=level - 1, keep_next=True, new_page=level == 1
         )
     for level in range(1, 4):
-        specs[f"TOC{level}"] = ParagraphStyle(f"Содержание {level}", "left", line=360)
+        specs[f"TOC{level}"] = ParagraphStyle(f"toc {level}", "left", line=360)
     return specs
 
 
@@ -125,6 +126,8 @@ class StyleManager:
         selected = ident
         if kind == "paragraph" and ident.startswith(("Heading", "TOC")):
             known_names = {name.casefold(), re.sub(r"(Heading|TOC)", r"\1 ", ident).lower()}
+            if ident.startswith("TOC"):
+                known_names.add(f"содержание {ident[-1]}")
             recognized = next((key for key, node in self.styles.items()
                                if value(node, "type") == kind and
                                value(first(node, W, "name")).casefold() in known_names), None)
@@ -168,8 +171,6 @@ class StyleManager:
             if ident == "FKTitleSpacer":
                 ensure(ppr, "spacing", {"lineRule": "exact"})
             if ident.startswith("TOC"):
-                if int(ident[-1]) > 1:
-                    ensure(ppr, "ind", {"left": self.profile["first_line_twips"]})
                 add_tab(ppr, width, "right", "dot")
             if ident in {"FKEquation", "FKTOCHeader"}:
                 add_tab(ppr, width // 2, "center")
@@ -242,9 +243,13 @@ def numbering(package, role, count, ids=None):
     return value(number, "numId")
 
 
-def assign(node, style, *, keep_list=True, preserve_breaks=True):
+def assign(node, style, *, keep_list=True, preserve_breaks=True, list_styles=()):
     props = ensure(node, "pPr")
-    ensure(props, "pStyle", {"val": style})
+    # Keep the original style and its level binding, rather than inventing a
+    # direct numId/ilvl. A direct numId (including zero) takes precedence.
+    if not (keep_list and value(first(props, W, "pStyle")) in list_styles and
+            first(first(props, W, "numPr"), W, "numId") is None):
+        ensure(props, "pStyle", {"val": style})
     remove(props, "jc", "spacing", "ind", "contextualSpacing", "outlineLvl")
     if not preserve_breaks:
         remove(props, "pageBreakBefore")
@@ -284,10 +289,39 @@ def strip_simple_prefix(node, prefix):
 
 def apply_styles(package, profile, analysis=None, overrides=None, drawings=True):
     analysis = analysis or analyze_package(package)
-    ids = StyleManager(package, profile).apply()
+    from .word import numbered_paragraph_styles
+    list_styles = numbered_paragraph_styles(package)
+    manager = StyleManager(package, profile)
+    ids = manager.apply()
+    defaults = [value(s, "styleId") for s in children(manager.root, W, "style")
+                if value(s, "type") == "paragraph" and value(s, "default") not in {"", "0", "false", "off"}]
     body = first(package.document.documentElement, W, "body")
     blocks = children(body)
     heading_num = None
+    heading_sequence = [0] * 9
+    # When a previously unnumbered visual chapter is inferred before an
+    # ordinary 1..N heading sequence, numbering the new chapter makes the
+    # old literal numbers stale. Renumber only a strictly consecutive simple
+    # series; gaps and nonstandard identifiers stay preserved for review.
+    inferred_chapter = False
+    simple_h1 = []
+    for block in analysis["blocks"]:
+        override = (overrides or {}).get(str(block["id"]), {})
+        role = override.get("kind", block["kind"])
+        level = override.get("level", block["level"]) or 1
+        if role != "heading" or level != 1:
+            continue
+        node = blocks[block["id"]]
+        if (node.namespaceURI, node.localName) != (W, "p"):
+            continue
+        match = re.match(r"^\s*(\d{1,3})[.)]?\s+(?=\S)", text(node))
+        if match:
+            simple_h1.append(int(match[1]))
+        elif "visual_plus_chapter_and_explicit_page_break" in block.get("evidence", []):
+            inferred_chapter = True
+    renumber_inferred_chapter = bool(
+        inferred_chapter and simple_h1
+        and simple_h1 == list(range(1, len(simple_h1) + 1)))
     for block in analysis["blocks"]:
         node = blocks[block["id"]]
         override = (overrides or {}).get(str(block["id"]), {})
@@ -300,15 +334,38 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             props = assign(node, ids[f"Heading{level}"], preserve_breaks=previous_is_toc)
             if level == 1:
                 ensure(props, "pageBreakBefore", {"val": int(profile.get("chapter_new_page", True))})
-            prefix = re.match(r"^(\s*\d{1,3}(?:\.\d{1,3})*[.)]?\s+)(?=\S)", text(node))
-            if prefix and not strip_simple_prefix(node, prefix.group(1)):
-                remove(props, "numPr")
-                continue
+            prefix = re.match(r"^(\s*(\d{1,3}(?:\.\d{1,3})*)[.)]?\s+)(?=\S)", text(node))
+            next_sequence = list(heading_sequence)
+            next_sequence[level-1] += 1
+            next_sequence[level:] = [0] * (9-level)
+            generated = ".".join(map(str,next_sequence[:level])) if all(next_sequence[:level]) else ""
+            # Only replace an explicit number with the same rendered number.
+            # Gaps / unusual hierarchy may be intentional cross-reference IDs.
+            local_step = bool(prefix and generated and level==2 and "local_solution_step" in block.get("evidence", [])
+                              and re.fullmatch(r'\s*\d{1,2}\)\s+',prefix[1]) and prefix[2]==generated.split('.')[-1])
+            literal_number = False
+            if prefix:
+                mismatch = prefix[2] != generated and not local_step
+                if mismatch:
+                    if (renumber_inferred_chapter
+                            and re.fullmatch(r'\s*\d{1,3}[.)]?\s+', prefix[1])
+                            and strip_simple_prefix(node, prefix[1])):
+                        package.warnings.append("heading_numbering_renumbered_review")
+                    else:
+                        literal_number = True
+                elif not strip_simple_prefix(node, prefix[1]):
+                    literal_number = True
             for run in children(node, W, "r"):
                 remove(run, "lastRenderedPageBreak")
-            if heading_num is None:
-                heading_num = numbering(package, "fkgost Headings", 9, ids)
-            apply_number(props, heading_num, level - 1)
+            if literal_number:
+                # Direct numId 0 suppresses any inherited heading numbering.
+                apply_number(props,"0",level-1)
+                package.warnings.append("heading_numbering_preserved_review")
+            else:
+                if heading_num is None:
+                    heading_num = numbering(package, "fkgost Headings", 9, ids)
+                apply_number(props, heading_num, level - 1)
+                heading_sequence = next_sequence
         elif role == "unnumbered_heading":
             props = assign(node, ids["FKUnnumbered"], keep_list=False)
             ensure(props, "ind", {"left": 0, "right": 0, "firstLine": 0})
@@ -319,7 +376,7 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
         elif role == "appendix":
             assign(node, ids["FKAppendix"], keep_list=False)
         elif role == "list":
-            props = assign(node, ids["Normal"], keep_list=True)
+            props = assign(node, ids["Normal"], keep_list=True, list_styles=list_styles)
             remove(props, "tabs", "ind")
             ensure(props, "ind", {"left": 0, "right": 0, "firstLine": profile["first_line_twips"]})
             ensure(props, "snapToGrid", {"val": 0})
@@ -327,7 +384,14 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
             ensure(props, "spacing", {"before": 0, "after": 0, "line": profile.get("body_line", 360), "lineRule": "auto", "beforeAutospacing": 0, "afterAutospacing": 0})
             ensure(props, "jc", {"val": "both"})
         elif role in {"paragraph", "blank"}:
-            assign(node, ids["Normal" if role == "paragraph" else "FKBlank"])
+            assign(node, ids["Normal" if role == "paragraph" else "FKBlank"], list_styles=list_styles)
+        elif (role == "candidate_heading" and ids["Normal"] == "Normal" and defaults == ["Normal"]
+              and first(first(node, W, "pPr"), W, "pStyle") is None
+              and directly_bold_heading(node, text(node).strip())):
+            # A visual-only candidate loses direct bold on export. Make its
+            # implicit default explicit now, as a second pass would. Do not
+            # change recognition, promote a heading or replace authored styles.
+            ensure(ensure(node, "pPr"), "pStyle", {"val": "Normal"})
         elif role == "math":
             assign(node, ids["FKEquation"])
             if node.getElementsByTagNameNS(M, "oMathPara"):
@@ -415,7 +479,13 @@ def apply_styles(package, profile, analysis=None, overrides=None, drawings=True)
                 if value(lvl,"ilvl") != level: continue
                 pp = ensure(lvl,"pPr"); remove(pp,"ind","tabs")
                 ensure(pp,"ind",{"left":0,"right":0,"firstLine":profile["first_line_twips"]})
-                ensure(lvl,"suff",{"val":"space"})
+                suffix = ensure(lvl,"suff",{"val":"space"})
+                # Older exports appended this after rPr, which invalidates
+                # CT_Lvl in Word. Reposition that same marker, not the list.
+                later = {'lvlText','lvlPicBulletId','legacy','lvlJc','pPr','rPr'}
+                siblings = children(lvl, W)
+                if any(c.localName in later for c in siblings[:siblings.index(suffix)]):
+                    insert(lvl, suffix)
         save(package,path,dom)
     save(package, package.main, package.document)
     return ids

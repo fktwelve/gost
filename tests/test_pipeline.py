@@ -135,5 +135,48 @@ class PipelineTests(unittest.TestCase):
         body = first(result.document.documentElement, W, "body")
         rows = [node for node in children(body, W, "p") if children(node, W, "hyperlink")]
         indents = [first(first(row, W, "pPr"), W, "ind") for row in rows]
-        self.assertEqual([value(ind, "left") for ind in indents], ["0", "709"])
+        self.assertEqual([value(ind, "left") for ind in indents], ["0", "0"])
         self.assertEqual([value(ind, "firstLine") for ind in indents], ["0", "0"])
+
+    def test_settings_update_fields_unique_ordered_and_repeatable(self):
+        from engine_py.fkgost.opc import M, W, children, safe_xml
+        from engine_py.fkgost.toc import _disable_field_updates
+        from engine_py.fkgost.word import value
+
+        for previous, following in [
+            ('<w:updateFields w:val="1"/><w:zoom w:percent="100"/>',
+             '<w:compat/><w:rsids/><m:mathPr/><w:updateFields/><w:listSeparator w:val=";"/>'),
+            ('<w:alwaysMergeEmptyNamespace/>', '<w:hdrShapeDefaults/><w:footnotePr/>'),
+            ('<w:savePreviewPicture/>', '<m:mathPr/><w:themeFontLang w:val="ru-RU"/>'),
+            ('<w:showXMLTags/>', '<w14:docId w14:val="1ABC1234"/>'),
+            ('<w:defaultTabStop w:val="720"/>', '<w15:chartTrackingRefBased/>'),
+            ('<w:zoom w:percent="85"/><x:updateFields x:val="keep"/>', ''),
+        ]:
+            with self.subTest(previous=previous, following=following):
+                xml = (f'<w:settings xmlns:w="{W}" xmlns:m="{M}" xmlns:x="urn:other" '
+                       'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" '
+                       'xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml">'
+                       + previous + following + '</w:settings>')
+                root = safe_xml(xml.encode()).documentElement
+                unaffected = [n.toxml() for n in children(root)
+                              if (n.namespaceURI, n.localName) != (W, "updateFields")]
+                _disable_field_updates(root)
+                marker, = children(root, W, "updateFields")
+                nodes = children(root)
+                self.assertEqual(value(marker), "0")
+                self.assertEqual([n.toxml() for n in nodes if n is not marker], unaffected)
+                self.assertEqual(nodes.index(marker), 1 if following else len(unaffected))
+                once = root.toxml()
+                _disable_field_updates(root)
+                self.assertEqual(root.toxml(), once)
+
+    def test_table_cant_split_uses_word_on_off_only_lexical_value(self):
+        from engine_py.fkgost.opc import Package, W
+        from engine_py.fkgost.word import value
+        from tests.test_comparison_table_caption import make, sample
+
+        source = make(sample().replace('<w:tblHeader/>', '<w:tblHeader/><w:cantSplit w:val="off"/>'))
+        for _ in range(2):
+            source = format_docx(source, PROFILE)["bytes"]
+            flags = Package(source).document.getElementsByTagNameNS(W, "cantSplit")
+            self.assertEqual([value(flag) for flag in flags], ["on"] * 3)

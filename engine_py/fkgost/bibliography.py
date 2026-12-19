@@ -3,14 +3,14 @@ from datetime import datetime
 import re
 from urllib.parse import urlsplit
 
-from .analyze import classify, named_roles, text
+from .analyze import classify, named_roles, text, bibliography_heading, BIBLIO_HEADINGS
 from .fields import text_run
 from .opc import PackageError, W, children, first
 from .references import plain_paragraph, replace_range
 from .styles import apply_number, assign, numbering
-from .word import ensure, remove, save
+from .word import ensure, remove, save, value
 
-HEADINGS = {"список используемой литературы", "список использованной литературы", "список литературы", "библиографический список"}
+HEADINGS = BIBLIO_HEADINGS
 PREFIX = re.compile(r"^\s*(?:\d{1,4}[.)]|\[\d{1,4}\])\s+")
 BOOK = ("title", "place", "publisher", "year")
 REQUIRED = {
@@ -42,24 +42,39 @@ def locate_entries(package):
     body = first(package.document.documentElement, W, "body")
     roles = named_roles(package)
     entries = {}
+    section = []
     active = False
+
+    def marked(node):
+        num = first(first(first(node, W, "pPr"), W, "numPr"), W, "numId")
+        return bool(PREFIX.match(text(node)) or value(num) not in ("", "0"))
+
+    def flush():
+        # A numbered list may contain unnumbered continuation paragraphs (for
+        # example, an author name wrapped into a separate PDF-imported block).
+        # Never end the section there, nor invent a new source number for it.
+        numbered = any(marked(node) for _, node in section)
+        entries.update((i, node) for i, node in section if not numbered or marked(node))
+        section.clear()
+
     for index, node in enumerate(children(body)):
         if (node.namespaceURI, node.localName) != (W, "p"):
             if node.localName != "sectPr":
+                flush()
                 active = False
             continue
         name = " ".join(text(node).casefold().split())
-        if name in HEADINGS:
+        if bibliography_heading(name):
+            flush()
             active = True
         elif active:
             kind, _, _ = classify(node, roles)
             if kind in {"heading", "unnumbered_heading", "appendix", "toc"}:
+                flush()
                 active = False
             elif name:
-                if entries and PREFIX.match(text(next(reversed(entries.values())))) and not PREFIX.match(text(node)) and not node.getElementsByTagNameNS(W,"numPr"):
-                    active=False
-                    continue
-                entries[index] = node
+                section.append((index, node))
+    flush()
     return entries
 
 
@@ -162,7 +177,7 @@ def apply_bibliography(package, ids, entries, approvals, indent=709):
         simple = plain_paragraph(node)
         props = assign(node, ids["FKBibliography"], keep_list=False, preserve_breaks=False)
         remove(props, "tabs", "rPr")
-        ensure(props, "jc", {"val": "both"})
+        ensure(props, "jc", {"val": "left"})
         ensure(props, "spacing", {"before": 0, "after": 0, "line": 360, "lineRule": "auto", "beforeAutospacing": 0, "afterAutospacing": 0})
         ensure(props, "keepNext", {"val": 0})
         ensure(props, "pageBreakBefore", {"val": 0})

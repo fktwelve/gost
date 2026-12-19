@@ -1,25 +1,39 @@
-import { useEffect, useRef, useState } from 'react';
-import type { ChangeEvent, FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { DocumentWorker } from '../engine/client';
-import type { Analysis, ExportInfo, FormatOptions, Reply } from '../engine/protocol';
-import { bibliographicLabels, bibliographyFields, settings, sources, titleFields, warningLabels } from './options';
+import type { ExportInfo, Reply } from '../engine/protocol';
+import { warningText } from './options';
 
-type Phase = 'pdf' | 'runtime' | 'analyze' | 'format' | 'paginate' | null;
+type Phase = 'pdf' | 'pdf-copy' | 'runtime' | 'analyze' | 'format' | null;
 type Result = {
   url: string;
   name: string;
-  info: ExportInfo;
-  metrics: { processingMs: number; wasmBytes: number };
+  info?: ExportInfo;
+  metrics?: { processingMs: number; wasmBytes: number };
+  visual?: true;
 };
-type Setting = typeof settings[number][0];
-
 const labels = {
   pdf: 'Восстанавливаем структуру PDF…',
-  paginate: 'Word проверяет содержание, фотографии и переносы таблиц…',
+  'pdf-copy': 'Готовим копию страниц PDF…',
   runtime: 'Загружаем локальный обработчик…',
   analyze: 'Читаем структуру документа…',
   format: 'Оформляем документ и проверяем целостность…',
 };
+// The standard build stays DOCX-only, even for direct #pdf-demo links.
+// The hosted demo is an explicit, separate target; a preview flag never
+// grants a non-loopback origin access to the experimental PDF workflow.
+const loopback = ['127.0.0.1', 'localhost', '[::1]'].includes(window.location.hostname);
+const demoTabs = import.meta.env.VITE_ENABLE_PDF_DEMO === '1'
+  && (window.location.protocol === 'https:' || loopback);
+const pdfPreview = !demoTabs && import.meta.env.VITE_ENABLE_PDF_PREVIEW === '1' && loopback;
+const pdfBuild = import.meta.env.VITE_ENABLE_PDF_DEMO === '1' || import.meta.env.VITE_ENABLE_PDF_PREVIEW === '1';
+const pdfCopyOnly = import.meta.env.VITE_PDF_COPY_ONLY === '1';
+const modes = ['docx', 'pdf-demo'] as const;
+type Mode = typeof modes[number];
+function currentMode(): Mode {
+  return demoTabs && window.location.hash === '#pdf-demo' ? 'pdf-demo' : 'docx';
+}
+const docxAccept = '.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const pdfAccept = '.pdf,application/pdf';
 const baseSettings = { tables: true, drawings: true, references: true, bibliography: true, toc: true };
 const sizeLabel = (size: number) => size > 1_048_576
   ? `${(size / 1_048_576).toLocaleString('ru', { maximumFractionDigits: 1 })} МБ`
@@ -44,32 +58,128 @@ function PagePreview() {
   </div>;
 }
 
-function Warnings({ warnings }: { warnings: string[] }) {
-  if (!warnings.length) return null;
-  return <ul className="warnings">
-    {warnings.map(code => <li key={code}>{warningLabels[code] ?? code}</li>)}
-  </ul>;
+const changeCodes = new Set([
+  'blank_title_template_added', 'floating_object_to_inline', 'manual_toc_matched_to_headings',
+  'legacy_title_city_recovered', 'managed_toc_numbering_repaired',
+  'caption_moved_above_table', 'inline_assignment_heading_split', 'ministry_two_lines', 'narrow_landscape_to_portrait',
+  'bibliography_heading_canonicalized', 'bibliography_heading_prefix_removed',
+  'caption_canonicalized', 'equation_label_canonicalized', 'heading_case_normalized',
+  'heading_canonicalized', 'redundant_page_break_removed', 'object_break_removed',
+  'heading_numbering_renumbered_review',
+]);
+
+function ResultDetails({ notices }: { notices: string[] }) {
+  const keys = [...new Set(notices.map(code => code.replace(/^Контроль:\s*/, '')))];
+  const changes = keys.filter(code => changeCodes.has(code)).map(code => code === 'blank_title_template_added'
+    ? 'Добавлен шаблон титульного листа.' : warningText(code));
+  // Report source limitations, not a workflow the reader must complete.
+  const limits: string[] = [];
+  if (keys.some(code => /^table_(title_unconfirmed|caption_missing)/.test(code))) {
+    limits.push('Названия, которых не было в исходнике, не придуманы.');
+  }
+  if (keys.some(code => /^(manual_contents_unverified|manual_toc_unmatched_preserved|complex_toc_preserved)$/.test(code))) {
+    limits.push('Исходное оглавление сохранено там, где не удалось однозначно определить ссылки.');
+  }
+  if (keys.includes('toc_no_headings')) limits.push('В исходнике нет распознанных заголовков для содержания.');
+  if (keys.includes('protected_cover_requires_layout_review')) limits.push('Сложная вёрстка исходного титульного листа сохранена.');
+  if (keys.includes('duplicate_figure_number')) limits.push('В подписях рисунков повторяются номера. Движок не стал угадывать соответствие ссылок.');
+  if (keys.includes('duplicate_equation_number')) limits.push('У формул повторяются номера. Движок не стал угадывать соответствие ссылок.');
+  if (keys.includes('page_numbers_estimated')) limits.push('Номера страниц в оглавлении предварительные.');
+  if (keys.includes('independent_acceptance_review') && !limits.length) limits.push('Некоторые элементы исходника не удалось уверенно распознать.');
+  if (!changes.length && !limits.length) return null;
+  return <details className="disclosure">
+    <summary>Что изменилось</summary>
+    {changes.length > 0 && <ul>{changes.map(change => <li key={change}>{change}</li>)}</ul>}
+    {limits.length > 0 && <><p className="note">Особенности результата</p>
+      <ul>{limits.map(limit => <li key={limit}>{limit}</li>)}</ul></>}
+  </details>;
 }
 
 export default function App() {
+  const [mode, setMode] = useState<Mode>(currentMode);
+  const tabs = useRef<Partial<Record<Mode, HTMLButtonElement | null>>>({});
+
+  function activate(next: Mode) {
+    if (window.location.hash !== '#' + next) window.history.pushState(null, '', '#' + next);
+    setMode(next);
+    tabs.current[next]?.focus();
+  }
+
+  useEffect(() => {
+    if (!demoTabs) return;
+    const sync = () => {
+      const next = currentMode();
+      setMode(next);
+      tabs.current[next]?.focus();
+    };
+    window.addEventListener('hashchange', sync);
+    window.addEventListener('popstate', sync);
+    return () => {
+      window.removeEventListener('hashchange', sync);
+      window.removeEventListener('popstate', sync);
+    };
+  }, []);
+
+  return <>
+    <header className="topbar">
+      <div className="topbar-inner">
+        <a className="brand" href={import.meta.env.BASE_URL} aria-label="fkgost, главная">
+          <span className="brand-icon" aria-hidden="true"><i /><i /><i /></span>
+          fkgost
+        </a>
+      </div>
+    </header>
+    <main>
+      <section className="intro" aria-labelledby="main-heading">
+        <div className="intro-content">
+          <h1 id="main-heading">{mode === 'pdf-demo' ? 'Из PDF в Word' : 'Оформление отчётов Word'}</h1>
+          <p>{mode === 'pdf-demo'
+            ? pdfCopyOnly ? 'Загрузите PDF и скачайте копию всех страниц в Word.' : 'Загрузите PDF и скачайте редактируемый DOCX с оформлением по профилю Губкинского университета.'
+            : 'Загрузите DOCX и скачайте оформленный отчёт по профилю Губкинского университета.'}</p>
+        </div>
+        <PagePreview />
+      </section>
+
+      {demoTabs ? <>
+        <div className="mode-bar">
+          <div className="mode-tabs" role="tablist" aria-label="Формат исходного документа">
+            {modes.map(name => <button key={name} type="button" role="tab"
+              id={`tab-${name}`} aria-controls={`panel-${name}`} aria-selected={mode === name}
+              ref={node => { tabs.current[name] = node; }} tabIndex={mode === name ? 0 : -1}
+              onClick={() => activate(name)} onKeyDown={event => {
+                if (event.altKey || event.metaKey || event.ctrlKey) return;
+                const next = event.key === 'Home' ? 'docx' : event.key === 'End' ? 'pdf-demo'
+                  : ['ArrowLeft', 'ArrowRight'].includes(event.key) ? (name === 'docx' ? 'pdf-demo' : 'docx') : null;
+                if (next) { event.preventDefault(); activate(next); }
+              }}>
+              {name === 'docx' ? 'DOCX' : pdfCopyOnly ? 'PDF' : 'Попробовать PDF'}
+            </button>)}
+          </div>
+          <span className="privacy"><span aria-hidden="true" />Файл обрабатывается в вашем браузере</span>
+        </div>
+        {modes.map(name => <div key={name} role="tabpanel" id={`panel-${name}`}
+          aria-labelledby={`tab-${name}`} hidden={mode !== name}>
+          {mode === name && <DocumentWorkspace mode={name} />}
+        </div>)}
+      </> : <DocumentWorkspace mode="docx" />}
+    </main>
+    <footer><span>fkgost</span><span>Документы остаются на вашем устройстве</span></footer>
+  </>;
+}
+
+// Only the selected tab mounts a workspace. Leaving the tab disposes its job,
+// controls, original file, derived document and download URL in one lifecycle.
+function DocumentWorkspace({ mode }: { mode: Mode }) {
+  const pdfMode = mode === 'pdf-demo';
+  const fileAccept = pdfPreview ? `${docxAccept},${pdfAccept}` : pdfMode ? pdfAccept : docxAccept;
+  const [pdfSource, setPdfSource] = useState<Pick<File, 'name' | 'size'> | null>(null);
   const [pdfNote, setPdfNote] = useState('');
+  const [copySource, setCopySource] = useState<File | null>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [analysis, setAnalysis] = useState<Analysis | null>(null);
   const [phase, setPhase] = useState<Phase>(null);
   const [error, setError] = useState('');
   const [result, setResult] = useState<Result | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [inspectAll, setInspectAll] = useState(false);
-  const [reviewLimit, setReviewLimit] = useState(60);
-  const [options, setOptions] = useState(baseSettings);
-  const [titleEnabled, setTitleEnabled] = useState(false);
-  const [existingYear, setExistingYear] = useState('');
-  const [templateMessage, setTemplateMessage] = useState('');
-  const templateInput = useRef<HTMLInputElement>(null);
-  const [title, setTitle] = useState<Record<string, string>>({ year: String(new Date().getFullYear()) });
-  const [depth, setDepth] = useState(3);
-  const [overrides, setOverrides] = useState<NonNullable<FormatOptions['overrides']>>({});
-  const [bibliography, setBibliography] = useState<NonNullable<FormatOptions['bibliography_approvals']>>({});
   const worker = useRef(new DocumentWorker());
   const fileInput = useRef<HTMLInputElement>(null);
   const downloadUrl = useRef('');
@@ -82,7 +192,7 @@ export default function App() {
     phaseTimer.current = null;
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const client = worker.current;
     return () => {
       client.stop();
@@ -100,7 +210,9 @@ export default function App() {
 
   function cancel() {
     worker.current.stop();
-    pagination.current?.abort();
+    const activeImport = pagination.current;
+    pagination.current = null; // A cancelled import must not reset a replacement job's phase.
+    activeImport?.abort();
     cancelTimer();
     setPhase(null);
   }
@@ -109,19 +221,12 @@ export default function App() {
     cancel();
     clearResult();
     chosenFile.current = null;
-    setInspectAll(false);
-    setReviewLimit(60);
     if (fileInput.current) fileInput.current.value = '';
     setFile(null);
-    setAnalysis(null);
     setError('');
     setPdfNote('');
-    setOverrides({});
-    setBibliography({});
-    setTitleEnabled(false);
-    setExistingYear('');
-    setTemplateMessage('');
-    setTitle({ year: String(new Date().getFullYear()) });
+    setPdfSource(null);
+    setCopySource(null);
   }
 
   function receive(message: Reply) {
@@ -133,176 +238,141 @@ export default function App() {
     setPhase(null);
     if (message.type === 'error') {
       setError(message.message);
-    } else if (message.type === 'analysis') {
-      setAnalysis(message.analysis);
-      setExistingYear(message.analysis.existing_cover?.city_line.match(/\d{4}/)?.[0] ?? '');
-    } else {
-      void finishExport(message);
+    } else if (message.type === 'export') {
+      if (message.info.independent_acceptance?.status === 'FAIL') {
+        setError('При обработке изменились данные документа. Результат не выдан.');
+        return;
+      }
+      finishExport(message);
     }
   }
 
-  async function finishExport(message: Extract<Reply, { type: 'export' }>) {
+  function finishExport(message: Extract<Reply, { type: 'export' }>) {
     const file = chosenFile.current;
     const blob = new Blob([message.bytes], {
       type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     });
-    const url = URL.createObjectURL(blob);
-    downloadUrl.current = url;
-    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full-14.docx';
-    setResult({ url, name, info: message.info, metrics: message.measurements });
-    worker.current.stop();
+    const name = (file?.name ?? 'Документ').replace(/\.docx$/i, '') + '_fkgost-full16-next.docx';
+    finishDownload(blob, { name, info: message.info, metrics: message.measurements });
   }
 
-  function run(action: 'analyze' | 'format', input: File, format?: FormatOptions) {
+  function finishDownload(blob: Blob, details: Omit<Result, 'url'>) {
+    clearResult();
+    const url = URL.createObjectURL(blob);
+    downloadUrl.current = url;
+    setResult({ url, ...details });
+  }
+
+  async function copyPages(source: File) {
+    cancel();
+    clearResult();
     setError('');
-    setPhase(action);
+    setPdfNote('');
+    const controller = new AbortController();
+    pagination.current = controller;
+    setPhase('pdf-copy');
+    try {
+      const { copyPdfPages } = await import('../pdf/input');
+      const output = await copyPdfPages(source, controller.signal, (page, total) => {
+        setPdfNote(`Подготовлено страниц: ${page} из ${total}.`);
+      });
+      if (controller.signal.aborted) return;
+      finishDownload(output, { name: output.name, visual: true });
+      setPdfNote('Страницы сохранены как изображения. Текст, ссылки и вложения остаются в исходном PDF.');
+    } catch (e) {
+      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Не удалось создать копию PDF.');
+    } finally {
+      if (pagination.current === controller) { pagination.current = null; setPhase(null); }
+    }
+  }
+
+  function run(input: File) {
+    setError('');
+    setPhase('format');
     cancelTimer();
     phaseTimer.current = setTimeout(() => {
       cancel();
       setError('Обработка заняла больше 90 секунд. Попробуйте меньший документ.');
     }, 90_000);
-    void worker.current.run(action, input, receive, format);
+    void worker.current.run('format', input, receive, { ...baseSettings, toc_depth: 3 });
   }
 
   async function pick(input?: File) {
     if (!input) return;
-    if (!/\.(docx|pdf)$/i.test(input.name) || input.size === 0 || input.size > 20 * 1024 * 1024) {
-      setError('Выберите непустой DOCX или PDF до 20 МБ.'); return;
-    }
+    const isPdf = /\.pdf$/i.test(input.name);
     reset();
-    if (/\.pdf$/i.test(input.name)) {
-      const controller = new AbortController(); pagination.current = controller; setPhase('pdf');
+    if (isPdf && !pdfPreview && !pdfMode) {
+      setError(demoTabs ? (pdfCopyOnly ? 'Здесь принимается только DOCX. Для PDF откройте вкладку «PDF».' : 'Здесь принимается только DOCX. Для PDF откройте «Попробовать PDF».')
+        : 'В этой версии поддерживается только DOCX.'); return;
+    }
+    if (pdfMode && !isPdf) {
+      setError('На этой вкладке принимается только PDF. Для документов Word выберите «DOCX».'); return;
+    }
+    if ((!isPdf && !/\.docx$/i.test(input.name)) || input.size === 0 || input.size > 20 * 1024 * 1024) {
+      setError(pdfPreview ? 'Выберите непустой DOCX или PDF до 20 МБ.'
+        : pdfMode ? 'Выберите непустой PDF до 20 МБ.' : 'Выберите непустой DOCX до 20 МБ.'); return;
+    }
+    if (isPdf && pdfMode && pdfCopyOnly) {
+      setPdfSource({ name: input.name, size: input.size });
+      await copyPages(input);
+      return;
+    }
+    if (isPdf && pdfBuild) {
+      const controller = new AbortController();
+      pagination.current = controller;
+      setPhase('pdf');
+      let pdf: typeof import('../pdf/input') | undefined;
       try {
-        if (location.origin === 'http://127.0.0.1:4187') {
-          const response = await fetch('/gost/import-pdf', {method:'POST', headers:{'Content-Type':'application/pdf','X-fkgost-pdf-import':'1'},body:input,signal:controller.signal});
-          if (!response.ok) throw new Error(await response.text());
-          const imported = await response.blob();
-          if (controller.signal.aborted) return;
-          setPdfNote(`PDF: ${response.headers.get('X-fkgost-pdf-tables') ?? '0'} редактируемых таблиц, ${response.headers.get('X-fkgost-pdf-visuals') ?? '0'} визуальных фрагментов; страниц целиком как изображение: ${response.headers.get('X-fkgost-pdf-raster-pages') ?? '0'}. Проверьте формулы и таблицы-картинки. OCR не применяется.`);
-          input = new File([imported], input.name.replace(/\.pdf$/i,'.docx'), {type:imported.type});
-        } else {
-          // Static site: the file never leaves the browser. Reject unsupported structures.
-          const { importPdf } = await import('../pdf/input');
-          const result = await importPdf(input, controller.signal, (n,total) => setPdfNote(`PDF: ${n} / ${total} страниц`));
-          if (controller.signal.aborted) return;
-          setPdfNote(`PDF: ${result.pages} страниц; ${result.tables} редактируемых таблиц. Экспериментальный онлайн-импорт; сложные PDF отклоняются. OCR не применяется.`);
-          input = result.file;
-        }
+        // Even in preview, process in the browser; do not POST document bytes.
+        pdf = await import('../pdf/input');
+        const result = await pdf.importPdf(input, controller.signal, () => undefined);
+        if (controller.signal.aborted) return;
+        setPdfNote(`PDF: ${result.pages} стр.; редактируемых таблиц: ${result.tables}; рисунков: ${result.images}. Сверьте результат с оригиналом. Текст на рисунках не распознаётся.`);
+        if (pdfMode) setPdfSource({ name: input.name, size: input.size });
+        input = result.file;
       } catch (e) {
-        if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Не удалось импортировать PDF.');
+        if (!controller.signal.aborted) {
+          setError(e instanceof Error ? e.message : 'Не удалось импортировать PDF.');
+          if (pdfMode && pdf && e instanceof pdf.PdfEditUnsupported) setCopySource(input);
+        }
         return;
-      } finally { if (pagination.current === controller) {pagination.current=null;setPhase(null);} }
-      if (controller.signal.aborted) return;
+      } finally {
+        if (pagination.current === controller) { pagination.current = null; setPhase(null); }
+      }
     }
-    chosenFile.current = input; setFile(input); run('analyze', input);
+    chosenFile.current = input;
+    setFile(input);
+    run(input);
   }
 
-  function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!analysis || !file || phase) return;
-    clearResult();
-    run('format', file, {
-      ...options,
-      toc_depth: depth, source_digest: analysis.source_digest, overrides,
-      title: titleEnabled && !analysis.existing_cover ? title : undefined,
-      title_year: analysis.existing_cover && existingYear && !analysis.existing_cover.city_line.includes(existingYear)
-        ? existingYear : undefined,
-      bibliography_approvals: bibliography,
-    });
-  }
-
-  async function importTemplate(data?: File) {
-    if (!data) return;
-    try {
-      if (data.size > 64_000) throw new Error();
-      const input: unknown = JSON.parse(await data.text());
-      if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error();
-      const fields = input as Record<string, unknown>;
-      const entries = titleFields.flatMap(([key]) => {
-        const value = fields[key];
-        if (value === undefined) return [];
-        if (typeof value !== 'string' || value.length > (key === 'year' ? 4 : 400)
-            || /[\u0000-\u001f]/.test(value)) throw new Error();
-        return [[key, value]];
-      });
-      setTitle({ year: String(new Date().getFullYear()), ...Object.fromEntries(entries) });
-      setTitleEnabled(true);
-      setTemplateMessage('Шаблон загружен.');
-    } catch {
-      setTemplateMessage('Не удалось прочитать шаблон. Выберите JSON, сохранённый из fkgost.');
-    }
-  }
-
-  function exportTemplate() {
-    const blob = new Blob([JSON.stringify(title, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'fkgost-title.json';
-    link.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
-  function changeSource(id: number, event: ChangeEvent<HTMLSelectElement>) {
-    const kind = event.target.value;
-    setBibliography(current => {
-      const updated = { ...current };
-      if (kind) updated[id] = { kind };
-      else delete updated[id];
-      return updated;
-    });
-  }
-
-  const editable = analysis?.blocks.filter(block => block.preview && (
-    ['candidate_heading', 'heading', 'unnumbered_heading'].includes(block.kind)
-    || (inspectAll && block.kind === 'paragraph')
-  )) ?? [];
-  const unresolved = analysis?.links.filter(link => link.state === 'review').length ?? 0;
-  const formatHint = titleEnabled && !analysis?.existing_cover
-    ? titleFields.some(([key]) => key !== 'detail' && !title[key]?.trim())
-    : false;
-
-  return <>
-    <header className="topbar">
-      <div className="topbar-inner">
-        <a className="brand" href={import.meta.env.BASE_URL} aria-label="fkgost, главная">
-          <span className="brand-icon" aria-hidden="true"><i /><i /><i /></span>
-          fkgost
-        </a>
-      </div>
-    </header>
-    <main>
-      <section className="intro" aria-labelledby="main-heading">
-        <div className="intro-content">
-          <h1 id="main-heading">Оформление отчётов Word</h1>
-          <p>Настройте титульный лист, содержание и оформление по профилю Губкинского университета.</p>
-        </div>
-        <PagePreview />
-      </section>
-
-      <form className="workspace" onSubmit={submit}>
+  return (
+      <div className="workspace automatic-workspace">
         <section className="card document" aria-labelledby="document-title">
           <div className="card-heading">
-            <h2 id="document-title">Документ</h2>
-            <p>Загрузите исходный отчёт, чтобы проверить его структуру.</p>
+            <h2 id="document-title">{pdfMode ? <>PDF → DOCX {!pdfCopyOnly && <span className="demo-label">Демо-версия</span>}</> : 'Документ'}</h2>
+            {pdfMode ? <p id="pdf-limits">{pdfCopyOnly ? 'Сохраните все страницы PDF как изображения в Word. До 60 страниц.' : 'Для редактирования подойдёт PDF с текстом и простой вёрсткой. Для сканов и сложных страниц можно сохранить копию в Word. До 60 страниц.'}</p>
+              : demoTabs ? <p>Загрузите отчёт Word. Есть только PDF? <a className="demo-link" href="#pdf-demo">{pdfCopyOnly ? 'Копия страниц PDF' : 'Демо-версия импорта PDF'}</a></p>
+              : <p>Файл оформится автоматически после загрузки.</p>}
+            {pdfPreview && <p className="note">Пробный импорт PDF на этом устройстве: текст, простые таблицы и отдельно расположенные рисунки. Без OCR.</p>}
           </div>
           <input ref={fileInput} className="assistive" id="word-file" type="file"
-            accept=".docx,.pdf,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            accept={fileAccept} aria-describedby={pdfMode ? 'pdf-limits' : undefined}
             onChange={event => pick(event.target.files?.[0])} aria-label="Исходный документ" tabIndex={-1} />
           {!file ? <div className={`dropzone ${dragging ? 'dragging' : ''}`}
             onDragOver={event => { event.preventDefault(); setDragging(true); }}
             onDragLeave={() => setDragging(false)}
             onDrop={event => { event.preventDefault(); setDragging(false); pick(event.dataTransfer.files[0]); }}>
             <DocumentMark />
-            <strong>Добавьте отчёт</strong>
-            <span>Перетащите DOCX или PDF сюда · до 20 МБ</span>
+            <strong>{pdfMode ? 'Добавьте PDF' : 'Добавьте отчёт'}</strong>
+            <span>Перетащите {pdfPreview ? 'DOCX или PDF' : pdfMode ? 'PDF' : 'DOCX'} сюда · до 20 МБ</span>
             <button type="button" className="button primary" onClick={() => fileInput.current?.click()}>
               Выбрать файл
             </button>
           </div> : <div className="file-summary">
             <DocumentMark small />
-            <div className="file-description"><strong>{file.name}</strong><span>Документ Word · {sizeLabel(file.size)}</span></div>
-            <button type="button" className="button quiet" onClick={reset}>Убрать</button>
+            <div className="file-description"><strong>{pdfSource?.name ?? file.name}</strong>
+              <span>{pdfSource ? 'Документ PDF' : 'Документ Word'} · {sizeLabel(pdfSource?.size ?? file.size)}</span></div>
+            <button type="button" className="button quiet" onClick={() => reset()}>Убрать</button>
           </div>}
 
           <div className="status" role="status" aria-live="polite">
@@ -311,159 +381,27 @@ export default function App() {
             </div>}
             {error && <p className="error">{error}</p>}
             {pdfNote && <p className="note">{pdfNote}</p>}
-            {file && !analysis && !phase && <button className="button secondary" type="button" onClick={() => run('analyze', file)}>
-              Повторить анализ
+            {file && !phase && !result && !error && <button className="button secondary" type="button" onClick={() => run(file)}>
+              Повторить обработку
             </button>}
+
           </div>
 
-          {analysis && <>
-            <div className="inventory" aria-label="Структура документа">
-              {[['tables', 'Таблицы'], ['formulas', 'Формулы'], ['charts', 'Диаграммы'], ['drawings', 'Рисунки и графики']].map(([key, label]) =>
-                <div key={key}><strong>{analysis.inventory[key] ?? 0}</strong><span>{label}</span></div>)}
-            </div>
-            <Warnings warnings={analysis.warnings} />
-            {unresolved > 0 && <p className="note">Ссылки на объекты, требующие проверки: {unresolved}.</p>}
-            <details className="disclosure">
-              <summary>Проверить заголовки <span>{editable.length}</span></summary>
-              <label className="toggle"><span>Показать обычные абзацы</span>
-                <input type="checkbox" checked={inspectAll} onChange={event => {
-                  setInspectAll(event.target.checked);
-                  setReviewLimit(60);
-                }} />
-              </label>
-              {!editable.length && <p className="note">Заголовки не распознаны. Откройте список абзацев и назначьте нужные уровни.</p>}
-              <ul className="review-list">
-                {editable.slice(0, reviewLimit).map(block => <li key={block.id}>
-                  <span>{block.preview}</span>
-                  <select aria-label={`Тип блока ${block.id + 1}`}
-                    value={overrides[block.id] ? (overrides[block.id].kind === 'heading' ? String(overrides[block.id].level) : overrides[block.id].kind) : ''}
-                    onChange={event => {
-                      const value = event.target.value;
-                      setOverrides(current => {
-                        const next = { ...current };
-                        if (!value) delete next[block.id];
-                        else next[block.id] = ['paragraph', 'unnumbered_heading'].includes(value)
-                          ? { kind: value, level: 1 } : { kind: 'heading', level: Number(value) };
-                        return next;
-                      });
-                    }}>
-                    <option value="">{block.kind === 'heading' ? `Уровень ${block.level} · из файла`
-                      : block.kind === 'unnumbered_heading' ? 'Заголовок без номера · из файла'
-                        : block.kind === 'paragraph' ? 'Абзац · из файла' : 'Проверить'}</option>
-                    <option value="paragraph">Основной текст</option>
-                    <option value="unnumbered_heading">Заголовок без номера</option>
-                    {[1, 2, 3].map(level => <option key={level} value={level}>Заголовок {level}</option>)}
-                  </select>
-                </li>)}
-              </ul>
-              {editable.length > reviewLimit && <button className="button quiet" type="button"
-                onClick={() => setReviewLimit(current => current + 60)}>Показать ещё абзацы</button>}
-            </details>
-            {analysis.bibliography.length > 0 && options.bibliography && <details className="disclosure">
-              <summary>Проверить список литературы <span>{analysis.bibliography.length}</span></summary>
-              {analysis.bibliography.slice(0, 50).map(entry => <div className="source-entry" key={entry.id}>
-                <p>{entry.raw}</p>
-                {entry.possible_duplicate && <small>Возможный дубликат</small>}
-                <select aria-label={`Тип источника ${entry.id + 1}`}
-                  value={bibliography[entry.id]?.kind ?? ''} onChange={event => changeSource(entry.id, event)}>
-                  <option value="">Сохранить исходную запись</option>
-                  {Object.entries(sources).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
-                </select>
-                {bibliography[entry.id] && <div className="field-grid">
-                  {bibliographyFields[bibliography[entry.id].kind]?.map(key => <label key={key}>
-                    {bibliographicLabels[key]}
-                    <input maxLength={4000} value={bibliography[entry.id][key] ?? ''}
-                      onChange={event => setBibliography(current => ({
-                        ...current, [entry.id]: { ...current[entry.id], [key]: event.target.value },
-                      }))} />
-                  </label>)}
-                </div>}
-              </div>)}
-              {analysis.bibliography.length > 50 && <p className="note">Показаны первые 50 записей.</p>}
-            </details>}
-          </>}
-
-          {result && <div className="output" data-wasm-bytes={result.metrics.wasmBytes}
-            data-processing-ms={Math.round(result.metrics.processingMs)}>
+          {pdfBuild && copySource && !phase && !result &&
+            <button type="button" className="button secondary" onClick={() => void copyPages(copySource)}>
+              Создать копию страниц в Word
+            </button>}
+          {result && <div className="output" data-wasm-bytes={result.metrics?.wasmBytes}
+            data-processing-ms={result.metrics && Math.round(result.metrics.processingMs)}>
             <div className="output-heading"><span className="result-dot" aria-hidden="true">✓</span>
-              <div><h3>Документ готов</h3><span>Целостность проверена</span></div></div>
+              <h3>{result.visual ? 'Копия страниц готова' : 'Документ готов'}</h3></div>
             <div className="template-actions">
-              <a className="button primary" href={result.url} download={result.name}>Скачать DOCX</a>
+              <a className="button primary" href={result.url} download={result.name}>{result.visual ? 'Скачать копию DOCX' : 'Скачать DOCX'}</a>
             </div>
-            <p>Номера страниц рассчитаны приблизительно. После открытия в Word обновляйте поля{result.info.has_toc ? ' через команду обновления оглавления' : ''}.</p>
-            <Warnings warnings={result.info.warnings} />
+            {result.info && <ResultDetails notices={result.info.warnings} />}
           </div>}
         </section>
 
-        <aside className="card preferences" aria-labelledby="settings-title">
-          <div className="card-heading">
-            <h2 id="settings-title">Оформление</h2>
-            <p>Профиль по двум оформленным образцам</p>
-          </div>
-          <dl className="profile-spec">
-            <div><dt>Страница</dt><dd>A4</dd></div>
-            <div><dt>Основной текст</dt><dd>Times New Roman, 14 пт</dd></div>
-            <div><dt>Межстрочный интервал</dt><dd>1,5</dd></div>
-            <div><dt>Поля слева / справа</dt><dd>25 / 15 мм</dd></div>
-            <div><dt>Поля сверху / снизу</dt><dd>20 / 20 мм</dd></div>
-          </dl>
-
-          <details className="disclosure">
-            <summary>Что оформить</summary>
-            {settings.map(([key, label]) => <label className="toggle" key={key}>
-              <span>{label}</span>
-              <input type="checkbox" checked={options[key]} onChange={event =>
-                setOptions(current => ({ ...current, [key as Setting]: event.target.checked }))} />
-            </label>)}
-            {options.toc && <label className="inline-field">Уровни содержания
-              <select value={depth} onChange={event => setDepth(Number(event.target.value))}>
-                <option value={2}>1–2</option><option value={3}>1–3</option>
-              </select>
-            </label>}
-          </details>
-          <details className="disclosure">
-            <summary>Титульный лист</summary>
-            {analysis?.existing_cover ? <>
-              <p className="note">Титульный лист взят из исходного файла.</p>
-              <label className="inline-field">Год на титульном листе
-                <input value={existingYear} inputMode="numeric" pattern="(19|20|21)[0-9]{2}" maxLength={4}
-                  onChange={event => setExistingYear(event.target.value)} />
-              </label>
-            </> : <>
-              <label className="toggle"><span>Добавить титульный лист</span>
-                <input type="checkbox" checked={titleEnabled} onChange={event => setTitleEnabled(event.target.checked)} />
-              </label>
-              {titleEnabled && <>
-                <p className="note">Город — Москва</p>
-                <div className="field-grid">
-                  {titleFields.map(([key, label]) => <label key={key}>{label}
-                    <input autoComplete="off" maxLength={key === 'year' ? 4 : 400} value={title[key] ?? ''}
-                      inputMode={key === 'year' ? 'numeric' : 'text'} required={key !== 'detail'}
-                      onChange={event => setTitle(current => ({ ...current, [key]: event.target.value }))} />
-                  </label>)}
-                </div>
-              </>}
-              <input ref={templateInput} type="file" accept=".json,application/json" hidden
-                aria-label="Шаблон титульного листа"
-                onChange={event => {
-                  void importTemplate(event.target.files?.[0]);
-                  event.target.value = '';
-                }} />
-              <div className="template-actions">
-                <button className="button quiet" type="button" onClick={() => templateInput.current?.click()}>
-                  Загрузить настройки титульника
-                </button>
-                {titleEnabled && <button className="button quiet" type="button" onClick={exportTemplate}>Сохранить настройки титульника</button>}
-              </div>
-              {templateMessage && <p className="note" role="status">{templateMessage}</p>}
-            </>}
-          </details>
-          <button type="submit" className="button primary apply" disabled={!analysis || Boolean(phase) || formatHint}>
-            Оформить документ
-          </button>
-        </aside>
-      </form>
-    </main>
-    <footer><span>fkgost</span><span>Документы остаются на вашем устройстве</span></footer>
-  </>;
+      </div>
+  );
 }

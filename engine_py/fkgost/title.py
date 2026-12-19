@@ -2,7 +2,7 @@
 from datetime import date
 import re
 
-from .analyze import CITY, find_cover, text, protected_front
+from .analyze import CITY, BLANK_COVER_YEAR, find_cover, text, visible_text, paragraph_style, protected_front, suspected_cover
 from .fields import append_field, has_field, text_run
 from .opc import REL, W, PackageError, children, first
 from .styles import assign
@@ -21,6 +21,61 @@ def has_generated_cover(body, ids):
         return False
     style = first(first(paragraphs[0], W, "pPr"), W, "pStyle") if first(paragraphs[0], W, "pPr") else None
     return value(style) == ids["FKTitleUniversity"] or text(paragraphs[0]) == MINISTRY
+
+
+def blank_title_rows():
+    from .cover_contract import GUBKIN_LINES, MINISTRY_LINES
+    u="FKTitleUniversity"; b=("FKTitleBlank","")
+    # Keep the existing editable template layout and legacy prefix intact.
+    return tuple((u,line) for line in MINISTRY_LINES)+(
+        (u," ".join(GUBKIN_LINES)),b,("FKTitleMain","Факультет: [название факультета]"),
+        ("FKTitleMain","Кафедра: [название кафедры]"),("FKTitleMain","Дисциплина: [название дисциплины]"),
+        b,("FKTitleWork","[Вид и номер работы]"),("FKTitleTopic","[Тема работы]"),
+        ("FKTitleMain","Вариант: [номер варианта]"),
+        b,("FKTitlePerson","Выполнил:"),("FKTitlePerson","Группа: [номер группы]"),
+        ("FKTitlePerson","[ФИО студента]"),("FKTitlePerson","Проверил:"),
+        ("FKTitlePerson","[Должность и учёная степень]"),
+        ("FKTitlePerson","[ФИО проверяющего]"),b,("FKTitleCity",BLANK_COVER_YEAR))
+
+
+def blank_title_prefix(body):
+    """Exact editable template, not a bypass for arbitrary added cover text."""
+    prefix=children(body)[:len(blank_title_rows())]
+    if len(prefix)!=len(blank_title_rows()):return None
+    blocked=('drawing','object','ins','del','sectPr','fldChar','fldSimple','hyperlink','sdt','footnoteReference')
+    for n,(style,content) in zip(prefix,blank_title_rows()):
+        if (n.namespaceURI!=W or n.localName!='p' or not paragraph_style(n).endswith(style)
+            or visible_text(n).strip()!=content or any(n.getElementsByTagNameNS(W,k) for k in blocked)):
+            return None
+    return len(prefix)-1
+
+
+def add_blank_title(package,ids, *, page_break=True):
+    body=first(package.document.documentElement,W,"body")
+    if find_cover(body) or protected_front(body) or has_generated_cover(body,ids):
+        return True
+    if suspected_cover(body):
+        package.warnings.append("source_cover_ambiguous")
+        return False
+    _insert_title_rows(body,ids,blank_title_rows(),page_break=page_break)
+    package.warnings.append("blank_title_template_added")
+    return True
+
+
+def _insert_title_rows(body,ids,rows, *, page_break=True):
+    anchor=body.firstChild
+    following=next(iter(children(body)),None)
+    for style,content in rows:
+        para=element(body,"p")
+        body.insertBefore(para,anchor)
+        assign(para,ids[style])
+        if content:para.appendChild(text_run(para,content))
+    if not page_break:
+        return
+    if following is None or following.localName!="p":
+        following=element(body,"p")
+        body.insertBefore(following,next((n for n in children(body) if n.localName!="p"),None))
+    ensure(ensure(following,"pPr"),"pageBreakBefore",{"val":1})
 
 
 def add_title(package, ids, data):
@@ -62,18 +117,7 @@ def add_title(package, ids, data):
     rows = [*university, blank, *(("FKTitleWork" if index == 4 else "FKTitleMain", item)
                                    for index, item in enumerate(main)), *[blank] * 3,
             *(("FKTitlePerson", item) for item in people), *[blank] * 3, ("FKTitleCity", "Москва, " + year)]
-    anchor = body.firstChild
-    following = next(iter(children(body)), None)
-    for style, content in rows:
-        para = element(body, "p")
-        body.insertBefore(para, anchor)
-        assign(para, ids[style])
-        if content:
-            para.appendChild(text_run(para, content))
-    if following is None or following.localName != "p":
-        following = element(body, "p")
-        body.insertBefore(following, next((node for node in children(body) if node.localName != "p"), None))
-    ensure(ensure(following, "pPr"), "pageBreakBefore", {"val": 1})
+    _insert_title_rows(body,ids,rows)
     return True
 
 
@@ -162,12 +206,71 @@ def update_title_year(package, year):
         package.warnings.append("existing_cover_preserved")
         return None
     content = text(node)
-    start, end = CITY.fullmatch(content).span(1)
+    matched=CITY.fullmatch(content)
+    if not matched:return None
+    start,end=matched.span(1)
     replace_range(node, start, end, [text_run(node, year)])
     return node, start, end
 
 
-def pagination(package, ids, cover):
+def _lift_floating_page_number(footer, style):
+    """Replace only a dual-format floating box containing one pure live PAGE."""
+    mc = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+    body = footer.documentElement
+    top = children(body)
+    if len(top) != 1 or (top[0].namespaceURI, top[0].localName) != (W, 'p'):
+        return False
+    para = top[0]
+    runs = [n for n in children(para) if (n.namespaceURI, n.localName) != (W, 'pPr')]
+    if len(runs) != 1 or (runs[0].namespaceURI, runs[0].localName) != (W, 'r'):
+        return False
+    entries = [n for n in children(runs[0]) if (n.namespaceURI, n.localName) != (W, 'rPr')]
+    if len(entries) != 1 or (entries[0].namespaceURI, entries[0].localName) != (mc, 'AlternateContent'):
+        return False
+    branches = children(entries[0])
+    if [(n.namespaceURI, n.localName) for n in branches] != [(mc, 'Choice'), (mc, 'Fallback')]:
+        return False
+    for branch, drawing_tag in zip(branches, ('drawing', 'pict')):
+        declared = children(branch)
+        if len(declared) != 1 or (declared[0].namespaceURI, declared[0].localName) != (W, drawing_tag):
+            return False
+        boxes = branch.getElementsByTagNameNS(W, 'txbxContent')
+        if len(boxes)!=1 or len(children(boxes[0])) != 1:
+            return False
+        inside = children(boxes[0])[0]
+        if (inside.namespaceURI, inside.localName) != (W, 'p'):
+            return False
+        if any(n.localName in {'blip','imagedata','hyperlink','oleObject','binData','commentRangeStart',
+                               'bookmarkStart','fldSimple','object','AlternateContent'}
+               or any(a.namespaceURI == REL[:-1] for a in n.attributes.values())
+               for n in branch.getElementsByTagNameNS('*', '*')):
+            return False
+        payload=[]
+        for n in children(inside):
+            if (n.namespaceURI,n.localName)==(W,'pPr'):
+                continue
+            if (n.namespaceURI,n.localName)!=(W,'r'):
+                return False
+            payload.extend(c for c in children(n) if (c.namespaceURI,c.localName)!=(W,'rPr'))
+        if [(c.namespaceURI,c.localName) for c in payload] != [
+                (W,'fldChar'),(W,'instrText'),(W,'fldChar'),(W,'t'),(W,'fldChar')]:
+            return False
+        x,code,y,num,z=payload
+        if [value(n,'fldCharType') for n in (x,y,z)] != ['begin','separate','end']:
+            return False
+        literal=lambda n: ''.join(c.data for c in n.childNodes if c.nodeType==c.TEXT_NODE)
+        if literal(code).strip().upper()!='PAGE' or not re.fullmatch(r'[0-9]+',literal(num).strip()):
+            return False
+        if len(branch.getElementsByTagNameNS(W,'p'))!=1 or len(branch.getElementsByTagNameNS(W,'t'))!=1:
+            return False
+    plain = element(body, 'p')
+    assign(plain, style, keep_list=False, preserve_breaks=False)
+    append_field(plain,'PAGE')
+    body.replaceChild(plain,para)
+    return True
+
+
+def pagination(package, ids, cover, profile):
     sections = package.document.getElementsByTagNameNS(W, "sectPr")
     if not sections:
         return
@@ -192,6 +295,7 @@ def pagination(package, ids, cover):
                 raise PackageError("Повреждена ссылка на колонтитул.")
             inherited = relation[1]
         footer = package.dom(inherited)
+        _lift_floating_page_number(footer, ids["FKPage"])
         if not has_field(footer, "PAGE"):
             para = element(footer.documentElement, "p")
             footer.documentElement.appendChild(para)
@@ -218,6 +322,13 @@ def pagination(package, ids, cover):
             elif not text(para).strip() and not any(para.getElementsByTagNameNS(W, tag) for tag in ("drawing", "object", "fldChar", "fldSimple", "bookmarkStart", "bookmarkEnd", "br")) and not any(first(r, W, "tab") is not None for r in para.getElementsByTagNameNS(W, "r")):
                 footer.documentElement.removeChild(para)
         save(package, inherited, footer)
+        # Lower only a plain PAGE footer. Authored footer content stays at its baseline position.
+        only = children(footer.documentElement)
+        if (len(only) == 1 and only[0].localName == "p" and has_field(only[0], "PAGE")
+                and re.fullmatch(r"\s*[0-9]*\s*", text(only[0]))
+                and not any(only[0].getElementsByTagNameNS(W, tag)
+                            for tag in ("drawing", "object", "hyperlink", "tbl"))):
+            ensure(section, "pgMar", {"footer": profile.get("simple_footer_twips", 397)})
         count = first(section, W, "pgNumType")
         if count is not None and count.hasAttributeNS(W, "start"):
             count.removeAttributeNS(W, "start")

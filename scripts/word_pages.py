@@ -8,20 +8,53 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from engine_py.fkgost.analyze import find_cover, paragraph_style, text
-from engine_py.fkgost.fields import field_instructions, text_run
+from engine_py.fkgost.fields import field_instructions, has_field, instruction_groups, text_run
+from engine_py.fkgost.autonomous import native_numeric_page_targets
 from engine_py.fkgost.integrity import fingerprint, table_semantics, validate
 from engine_py.fkgost.opc import Package, A, M, REL, W, WP, children, first
 from engine_py.fkgost.objects import PIC, extent_size, set_size, text_height_budget
 from engine_py.fkgost.word import element, ensure, save, value
 
 
+def native_toc_context(node, anchor):
+    """Require a real TOC row and matching internal link, not a body REF."""
+    while node is not None and node.nodeType == node.ELEMENT_NODE:
+        if node.namespaceURI == W and node.localName == 'hyperlink':
+            if value(node, 'anchor') != anchor or node.getAttributeNS(REL[:-1], 'id'):
+                return False
+        if node.namespaceURI == W and node.localName == 'p':
+            return bool(re.fullmatch(r'(?:FK_)*TOC[1-9]', paragraph_style(node), re.I))
+        node = node.parentNode
+    return False
+
+
 def generated_fields(document):
-    for instruction in document.getElementsByTagNameNS(W, "instrText"):
-        code = "".join(node.data for node in instruction.childNodes)
-        match = re.fullmatch(r"\s*PAGEREF (fk_toc_\d+|_Toc\d+) \\h\s*", code, re.I)
+    native_toc = has_field(document, 'TOC')
+    for code, fragments in instruction_groups(document):
+        instruction = fragments[-1]
+        if any(n.parentNode.parentNode is not instruction.parentNode.parentNode for n in fragments):
+            continue
+        match = re.fullmatch(r"\s*PAGEREF\s+(fk_toc_\d+|_Toc[0-9A-Za-z_]+)(?:\s+\\h)?\s*", code, re.I)
         if match:
+            if match[1].lower().startswith('_toc') and not (native_toc and native_toc_context(instruction, match[1])):
+                continue
             run = instruction.parentNode
             yield run.parentNode, run, match[1]
+
+
+def native_simple_page_targets(package):
+    if not has_field(package.document, 'TOC'):
+        return
+    for field in package.document.getElementsByTagNameNS(W, 'fldSimple'):
+        match = re.fullmatch(r"\s*PAGEREF\s+(_Toc[0-9A-Za-z_]+)(?:\s+\\h)?\s*", value(field, 'instr'), re.I)
+        if not match or not native_toc_context(field, match[1]):
+            continue
+        runs = children(field, W, 'r')
+        if len(runs) != 1 or len(children(field)) != 1 or any(n.localName not in {'rPr', 't'} for n in children(runs[0], W)):
+            continue
+        targets = children(runs[0], W, 't')
+        if len(targets) == 1 and re.fullmatch(r'[1-9][0-9]*', text(field)):
+            yield match[1], targets[0]
 
 
 def cached_page_number(instruction_run):
@@ -52,38 +85,7 @@ def empty_layout_paragraph(node):
 
 
 def tidy_cover_and_contents(package, body):
-    cover = find_cover(body)
-    if cover:
-        _, city = cover
-        section = package.document.getElementsByTagNameNS(W, "sectPr")[0]
-        reference = next((node for node in children(section, W, "footerReference")
-                          if value(node, "type") == "first"), None)
-        if reference is not None:
-            relation_id = reference.getAttributeNS(REL[:-1], "id")
-            footer_path = package.rels[package.main][relation_id][1]
-            footer = package.dom(footer_path)
-            if all(empty_layout_paragraph(node) for node in children(footer.documentElement)):
-                for empty in children(footer.documentElement):
-                    footer.documentElement.removeChild(empty)
-                line = element(footer.documentElement, "p")
-                props = ensure(line, "pPr")
-                ensure(props, "pStyle", {"val": paragraph_style(city)})
-                ensure(props, "jc", {"val": "center"})
-                ensure(props, "spacing", {"before": 0, "after": 425, "line": 240, "lineRule": "auto"})
-                line.appendChild(text_run(line, text(city).strip()))
-                footer.documentElement.appendChild(line)
-                save(package, footer_path, footer)
-                previous = city.previousSibling
-                while empty_layout_paragraph(previous):
-                    node, previous = previous, previous.previousSibling
-                    body.removeChild(node)
-                following = city.nextSibling
-                while empty_layout_paragraph(following):
-                    node, following = following, following.nextSibling
-                    body.removeChild(node)
-                body.removeChild(city)
-                if following is not None and following.localName == "p":
-                    ensure(ensure(following, "pPr"), "pageBreakBefore", {"val": 1})
+    # City/year are body content. Never transfer them into a footer.
     for block in children(body, W, "sdt"):
         if not any(code.strip().startswith("TOC ") for code in field_instructions(block)):
             continue
@@ -130,7 +132,7 @@ def arrange_equations(body):
             grid.appendChild(element(grid, "gridCol", {"w": column}))
         row = element(table, "tr")
         table.appendChild(row)
-        ensure(ensure(row, "trPr"), "cantSplit", {"val": 1})
+        ensure(ensure(row, "trPr"), "cantSplit", {"val": "on"})
         cells = []
         for column in widths:
             cell = element(row, "tc")
@@ -319,7 +321,7 @@ def measure(package):
             ["/usr/bin/osascript", str(script), str(path), path.name],
             capture_output=True, text=True, check=True, timeout=40,
         )
-    return dict(re.findall(r"^((?:fk_(?:toc|row|layout)_\d+|_Toc\d+))\t([1-9]\d*)$", result.stdout, re.M))
+    return dict(re.findall(r"^((?:fk_(?:toc|row|layout)_\d+|_Toc[0-9A-Za-z_]+))\t([1-9]\d*)$", result.stdout, re.M))
 
 
 
@@ -454,8 +456,13 @@ def fill_pages(source, measure_pages=None, optimize=True):
     package = Package(source)
     body = first(package.document.documentElement, W, "body")
     tidy_cover_and_contents(package, body)
-    arrange_equations(body)
+    # The formatter already positions display equations with native tabs.
+    # Wrapping OMML in an invented table here changes the source table
+    # inventory and separates its label from the equation. Keep the native
+    # paragraph, and treat long/wrapping formulas as a visual-review issue.
     fields = list(generated_fields(package.document))
+    native_targets = list(native_numeric_page_targets(package)) + list(native_simple_page_targets(package))
+    required_names = [name for _, _, name in fields] + [name for name, _ in native_targets]
     groups, layout_markers = mark_layout(body, package.document)
     # Word startup/open + bookmark queries dominate latency. Update cached
     # page numbers in the same pass that plans table changes; a subsequent
@@ -466,7 +473,7 @@ def fill_pages(source, measure_pages=None, optimize=True):
     previous_field_pages = None
     for attempt in range(7):
         tables, markers = mark_rows(body, package.document)
-        pages = measure_pages(package) if markers or fields or groups else {}
+        pages = measure_pages(package) if markers or required_names or groups else {}
         for marker in markers:
             marker.parentNode.removeChild(marker)
         if any(name not in pages for _, _, names in tables for name in names.values()):
@@ -474,12 +481,15 @@ def fill_pages(source, measure_pages=None, optimize=True):
         changed = bool(markers and continue_tables(body, tables, pages))
         # If layout changed, the next pass will measure the new geometry.
         checked = pages if changed else verify_layout(package, groups, pages, measure_pages)
-        if any(name not in checked for _, _, name in fields):
+        if any(name not in checked for name in required_names):
             raise LayoutError("Word не вернул все номера страниц содержания.")
-        field_pages = tuple(checked[name] for _, _, name in fields)
-        if not changed and checked is pages and (not fields or field_pages == previous_field_pages):
+        field_pages = tuple(checked[name] for name in required_names)
+        if not changed and checked is pages and (not required_names or field_pages == previous_field_pages):
             break
         write_page_fields(fields, checked)
+        for name,target in native_targets:
+            while target.firstChild:target.removeChild(target.firstChild)
+            target.appendChild(package.document.createTextNode(str(checked[name])))
         previous_field_pages = field_pages
     else:
         raise LayoutError("Переносы таблиц и номера страниц не стабилизировались. Проверьте объединённые строки.")
@@ -491,6 +501,14 @@ def fill_pages(source, measure_pages=None, optimize=True):
                                       "expected_text": text(package.document)})
     if audit["status"] != "PASS":
         raise ValueError("Post-pagination integrity audit failed: " + str(audit["checks"]))
+    # The structural audit above checks serialization against the in-memory
+    # document. Independently compare with the real input to catch mutations
+    # before serialization, including scientific indices and table cells.
+    from engine_py.fkgost.acceptance import compare
+    independent = compare(source, output)
+    if independent["status"] == "FAIL":
+        codes = sorted({item["code"] for item in independent["issues"] if item["severity"]=="error"})
+        raise ValueError("Post-pagination changed protected content: " + ", ".join(codes))
     return output
 
 
