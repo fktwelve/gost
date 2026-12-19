@@ -141,25 +141,26 @@ _DEPARTMENT_SPLIT=re.compile(r'\s+(?='+_COURSE_BOUNDARY+r')',re.I)
 # Accept only names that identify the exact institution in the approved template.
 _GUBKIN_ID=re.compile(
     r'(?:федеральное государственное автономное образовательное учрежд[е]?ние высшего образования )?'
-    r'[«"]?(?:(?:российский государственный университет)|ргу) нефти и газа'
+    r'[«"]?(?:(?:(?:российский государственный университет|ргу) нефти и газа|ргуни?г|ргу|губкинский университет)'
     r'(?: \((?:ниу|национальный исследовательский университет|научно[ -]исследовательский университет)\))?'
-    r' (?:имени|им\.) и\.\s*м\.\s*губкина[»"]?',re.I)
-_MINISTRY_FULL=re.compile(r'министерство науки и высшего образования (?:российской федерации|рф)',re.I)
+    r'(?: (?:имени|им\.?)?\s*(?:и\.\s*м\.\s*)?губкина)?|'
+    r'(?:университет (?:имени|им\.?) )?(?:и\.\s*м\.\s*)?губкина)[»"]?',re.I)
+def gubkin_header(lines):
+    header=' '.join(lines)
+    header=re.sub(r'^(?:министерство науки и высшего образования (?:российской федерации|рф)|'
+                  r'минобрнауки (?:россии|рф)) ', '', header, flags=re.I)
+    return bool(_GUBKIN_ID.fullmatch(header))
 
 def _gubkin_heading_end(blocks):
     """Match the whole initial header, never a body or department substring."""
-    stop=next((i for i,n in enumerate(blocks) if ACADEMIC_LINE.match(clean(visible_text(n)))),None)
+    stop=next((i for i,n in enumerate(blocks) if ACADEMIC_LINE.match(clean(visible_text(n)))
+               or _WORK.match(clean(visible_text(n)))),None)
     if stop is None:return None
     header=_cover_rows(blocks[:stop])
     remaining=_cover_rows(blocks[stop:])
-    if len(header)<2 or not (any(_WORK.match(r) for r in remaining) and any(ROLE.match(r) for r in remaining)):
+    if not header or not (any(_WORK.match(r) for r in remaining) and any(ROLE.match(r) for r in remaining)):
         return None
-    if tuple(r.upper() for r in header[:2])==MINISTRY_LINES:
-        institution=header[2:]
-    elif _MINISTRY_FULL.fullmatch(header[0]) or _SHORT_MINISTRY.fullmatch(header[0]):
-        institution=header[1:]
-    else:return None
-    return stop if _GUBKIN_ID.fullmatch(' '.join(institution)) else None
+    return stop if gubkin_header(header) else None
 
 def _apply_gubkin_heading(body,blocks,stop,profile):
     labels=(*MINISTRY_LINES,*GUBKIN_LINES)
@@ -616,6 +617,26 @@ def enforce_web_title_header(pkg, profile):
         return
     if not (find_cover(body) or protected_front(body) or suspected_cover(body)):
         return
+    header=[]
+    for node in children(body)[:12]:
+        if node.localName != 'p' or not safe(node):
+            break
+        label=clean(visible_text(node))
+        if _ACADEMIC.match(label) or ROLE.match(label) or _WORK.match(label):
+            break
+        if label:
+            header.append((node,label))
+    if header and gubkin_header([label for _,label in header]):
+        canonical=(*MINISTRY_LINES,*GUBKIN_LINES)
+        if tuple(label for _,label in header)!=canonical:
+            for label in canonical:
+                node=element(body,'p')
+                body.insertBefore(node,header[0][0])
+                set_line(node,label,profile,'FKTitleUniversity')
+            for node,_ in header:
+                body.removeChild(node)
+            save(pkg,pkg.main,pkg.document)
+            return
     opening = []
     for node in children(body)[:12]:
         if node.localName in ('bookmarkStart', 'bookmarkEnd'):

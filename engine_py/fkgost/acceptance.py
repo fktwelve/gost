@@ -870,17 +870,14 @@ def unchanged_cover_lines(a,b):
         # The user-approved full name is allowed only for a proved Gubkin
         # opening and exact canonical output. Independently compare every
         # remaining word, including names, credentials and actual discipline.
-        from .cover_contract import GUBKIN_LINES, MINISTRY_LINES, _GUBKIN_ID, academic_sentence_case
+        from .cover_contract import GUBKIN_LINES, MINISTRY_LINES, gubkin_header, academic_sentence_case
         old,new=before[1],after[1]
         approved=(*MINISTRY_LINES,*GUBKIN_LINES)
         if tuple(new[:len(approved)])==approved:
             body_at=next((i for i,line in enumerate(old) if re.match(
-                r'^(?:факультет|кафедра|курс|дисциплина|вариант)\b',line,re.I)),None)
+                r'^(?:факультет|кафедра|курс|дисциплина|вариант)\b',line,re.I) or work.match(line)),None)
             if body_at is not None:
-                header = re.fullmatch(
-                    r'(?:министерство науки и высшего образования (?:российской федерации|рф)|'
-                    r'минобрнауки (?:россии|рф)) (.+)', ' '.join(old[:body_at]), re.I)
-                if header and _GUBKIN_ID.fullmatch(header[1]):
+                if gubkin_header(old[:body_at]):
                     parts=[]; seen_work=False
                     for line in old[body_at:]:
                         seen_work |= bool(work.match(line))
@@ -984,9 +981,9 @@ def unchanged_cover_lines(a,b):
 
 def approved_ministry_header(a, b, pa, pb):
     from .analyze import find_cover, protected_front, suspected_cover
-    from .cover_contract import MINISTRY_LINES, _MINISTRY_LABEL
+    from .cover_contract import MINISTRY_LINES, GUBKIN_LINES, _MINISTRY_LABEL, gubkin_header
 
-    def opening(pkg):
+    def opening(pkg, limit=2):
         rows = []
         for i, node in enumerate(children(body(pkg))[:12]):
             if node.localName in ('bookmarkStart', 'bookmarkEnd'):
@@ -996,10 +993,21 @@ def approved_ministry_header(a, b, pa, pb):
             label = ' '.join(visible_text(node).split())
             if label:
                 rows.append((i, label))
-                if len(rows) == 2:
+                if len(rows) == limit:
                     break
         return rows
 
+    front = body(a)
+    if find_cover(front) or protected_front(front) or suspected_cover(front):
+        canonical=(*MINISTRY_LINES,*GUBKIN_LINES)
+        final=opening(b,len(canonical))
+        if tuple(label for _,label in final)==canonical:
+            original=opening(a,12)
+            for count in range(len(original),0,-1):
+                if gubkin_header([label for _,label in original[:count]]):
+                    old_ids={i for i,_ in original[:count]}
+                    new_ids={i for i,_ in final}
+                    return [(i,s) for i,s in pa if i not in old_ids], [(i,s) for i,s in pb if i not in new_ids]
     final = opening(b)
     if tuple(label for _, label in final) != MINISTRY_LINES:
         return pa, pb

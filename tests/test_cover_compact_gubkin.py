@@ -16,6 +16,26 @@ PROFILE = json.loads((Path(__file__).resolve().parents[1] / "profiles" / "defaul
 
 
 class CompactGubkinCover(TestCase):
+    def test_site_expands_gubkin_aliases_on_the_cover_only(self):
+        for institution in ('РГУ', 'РГУНГ', 'РГУНиГ', 'Губкина', 'Губкинский университет',
+                            'Университет им Губкина',
+                            'РГУ нефти и газа (НИУ) имени И.М. Губкина'):
+            with self.subTest(institution=institution):
+                source=Document()
+                for line in (institution, 'Кафедра независимых измерений', 'Отчёт',
+                             'Проверка точности', 'Выполнил: Волков Н. В.', 'Москва, 2026'):
+                    source.add_paragraph(line)
+                source.add_heading('Введение',1)
+                source.add_paragraph('В тексте РГУНГ и Губкина остаются в исходном виде.')
+                raw=BytesIO();source.save(raw)
+                result=format_site_docx(raw.getvalue(),PROFILE)
+                output=Document(BytesIO(result['bytes']))
+                self.assertEqual([p.text for p in output.paragraphs[:7]],list(MINISTRY_LINES+GUBKIN_LINES))
+                self.assertEqual(result['independent_acceptance']['status'],'PASS')
+                self.assertIn('В тексте РГУНГ и Губкина остаются в исходном виде.',
+                              [p.text for p in output.paragraphs])
+                self.assertEqual(format_site_docx(result['bytes'],PROFILE)['bytes'],result['bytes'])
+
     def test_site_adds_ministry_and_centers_the_authored_institution(self):
         source = Document()
         institution = 'Учебный институт технических измерений'
