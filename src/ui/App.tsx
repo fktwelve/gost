@@ -26,6 +26,7 @@ const demoTabs = import.meta.env.VITE_ENABLE_PDF_DEMO === '1'
   && (window.location.protocol === 'https:' || loopback);
 const pdfPreview = !demoTabs && import.meta.env.VITE_ENABLE_PDF_PREVIEW === '1' && loopback;
 const pdfBuild = import.meta.env.VITE_ENABLE_PDF_DEMO === '1' || import.meta.env.VITE_ENABLE_PDF_PREVIEW === '1';
+const pdfCopyOnly = import.meta.env.VITE_PDF_COPY_ONLY === '1';
 const modes = ['docx', 'pdf-demo'] as const;
 type Mode = typeof modes[number];
 function currentMode(): Mode {
@@ -133,7 +134,7 @@ export default function App() {
         <div className="intro-content">
           <h1 id="main-heading">{mode === 'pdf-demo' ? 'Из PDF в Word' : 'Оформление отчётов Word'}</h1>
           <p>{mode === 'pdf-demo'
-            ? 'Загрузите PDF и скачайте редактируемый DOCX с оформлением по профилю Губкинского университета.'
+            ? pdfCopyOnly ? 'Загрузите PDF и скачайте копию всех страниц в Word.' : 'Загрузите PDF и скачайте редактируемый DOCX с оформлением по профилю Губкинского университета.'
             : 'Загрузите DOCX и скачайте оформленный отчёт по профилю Губкинского университета.'}</p>
         </div>
         <PagePreview />
@@ -151,7 +152,7 @@ export default function App() {
                   : ['ArrowLeft', 'ArrowRight'].includes(event.key) ? (name === 'docx' ? 'pdf-demo' : 'docx') : null;
                 if (next) { event.preventDefault(); activate(next); }
               }}>
-              {name === 'docx' ? 'DOCX' : 'Попробовать PDF'}
+              {name === 'docx' ? 'DOCX' : pdfCopyOnly ? 'PDF' : 'Попробовать PDF'}
             </button>)}
           </div>
           <span className="privacy"><span aria-hidden="true" />Файл обрабатывается в вашем браузере</span>
@@ -301,7 +302,7 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
     const isPdf = /\.pdf$/i.test(input.name);
     reset();
     if (isPdf && !pdfPreview && !pdfMode) {
-      setError(demoTabs ? 'Здесь принимается только DOCX. Для PDF откройте «Попробовать PDF».'
+      setError(demoTabs ? (pdfCopyOnly ? 'Здесь принимается только DOCX. Для PDF откройте вкладку «PDF».' : 'Здесь принимается только DOCX. Для PDF откройте «Попробовать PDF».')
         : 'В этой версии поддерживается только DOCX.'); return;
     }
     if (pdfMode && !isPdf) {
@@ -310,6 +311,11 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
     if ((!isPdf && !/\.docx$/i.test(input.name)) || input.size === 0 || input.size > 20 * 1024 * 1024) {
       setError(pdfPreview ? 'Выберите непустой DOCX или PDF до 20 МБ.'
         : pdfMode ? 'Выберите непустой PDF до 20 МБ.' : 'Выберите непустой DOCX до 20 МБ.'); return;
+    }
+    if (isPdf && pdfMode && pdfCopyOnly) {
+      setPdfSource({ name: input.name, size: input.size });
+      await copyPages(input);
+      return;
     }
     if (isPdf && pdfBuild) {
       const controller = new AbortController();
@@ -343,9 +349,9 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
       <div className="workspace automatic-workspace">
         <section className="card document" aria-labelledby="document-title">
           <div className="card-heading">
-            <h2 id="document-title">{pdfMode ? <>PDF → DOCX <span className="demo-label">Демо-версия</span></> : 'Документ'}</h2>
-            {pdfMode ? <p id="pdf-limits">Для редактирования подойдёт PDF с текстом и простой вёрсткой. Для сканов и сложных страниц можно сохранить копию в Word. До 60 страниц.</p>
-              : demoTabs ? <p>Загрузите отчёт Word. Есть только PDF? <a className="demo-link" href="#pdf-demo">Демо-версия импорта PDF</a></p>
+            <h2 id="document-title">{pdfMode ? <>PDF → DOCX {!pdfCopyOnly && <span className="demo-label">Демо-версия</span>}</> : 'Документ'}</h2>
+            {pdfMode ? <p id="pdf-limits">{pdfCopyOnly ? 'Сохраните все страницы PDF как изображения в Word. До 60 страниц.' : 'Для редактирования подойдёт PDF с текстом и простой вёрсткой. Для сканов и сложных страниц можно сохранить копию в Word. До 60 страниц.'}</p>
+              : demoTabs ? <p>Загрузите отчёт Word. Есть только PDF? <a className="demo-link" href="#pdf-demo">{pdfCopyOnly ? 'Копия страниц PDF' : 'Демо-версия импорта PDF'}</a></p>
               : <p>Файл оформится автоматически после загрузки.</p>}
             {pdfPreview && <p className="note">Пробный импорт PDF на этом устройстве: текст, простые таблицы и отдельно расположенные рисунки. Без OCR.</p>}
           </div>

@@ -5,6 +5,7 @@ import { dirname } from 'node:path';
 import { PDFDocument, StandardFonts, clipEvenOdd, closePath, degrees, endPath, lineTo, moveTo, rectangle, rgb } from 'pdf-lib';
 
 const enabled = process.env.VITE_ENABLE_PDF_DEMO === '1';
+const copyOnly = process.env.VITE_PDF_COPY_ONLY === '1';
 const number = '0.012';
 const pdfBody = 'Reference pressure ' + number + ' MPa, sample 004217.';
 const docxBody = 'Source DOCX control AB-0273 at 3.141 MPa.';
@@ -146,10 +147,13 @@ test('a refused editable PDF can be saved as a complete Word page copy', async (
   });
   await page.goto(app + '#pdf-demo');
   await input(page).setInputFiles(bytes('rotated.pdf', pdfType, await pdf(true)));
-  await expect(page.getByRole('status')).toContainText('Страница 2: сложная структура PDF');
-  await expect(link(page)).toHaveCount(0);
-  await page.getByRole('button', {name:'Создать копию страниц в Word'}).click();
+  if (!copyOnly) {
+    await expect(page.getByRole('status')).toContainText('Страница 2: сложная структура PDF');
+    await expect(link(page)).toHaveCount(0);
+    await page.getByRole('button', {name:'Создать копию страниц в Word'}).click();
+  }
   await expect(page.getByRole('status')).toContainText('Страницы сохранены как изображения');
+  await expect(link(page)).toHaveCount(0);
   const download = page.waitForEvent('download');
   await page.getByRole('link', {name:'Скачать копию DOCX'}).click();
   const result = await download;
