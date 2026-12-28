@@ -188,3 +188,24 @@ class CompactGubkinCover(TestCase):
                 else:
                     self.assertEqual(rows[2],institution)
                     self.assertNotIn(GUBKIN_LINES[0],rows[:index])
+
+
+class CoverLabelCase(TestCase):
+    def test_site_normalizes_only_cover_labels(self):
+        doc = Document()
+        for line in ('РГУНГ', 'Кафедра измерений', 'ЛАБОРАТОРНАЯ РАБОТА №2',
+                     'Измерение ЭДС', 'ВЫПОЛНИЛ:', 'Студент группы РФ-23-09',
+                     'Петров А. А.', 'ПРОВЕРИЛ:', 'Иванов И. И.', 'Москва, 2025'):
+            doc.add_paragraph(line)
+        doc.add_heading('Введение', 1)
+        doc.add_paragraph('ПРОВЕРИЛ: контрольная строка')
+        raw = BytesIO()
+        doc.save(raw)
+        data = raw.getvalue()
+        for _ in range(2):
+            data = format_site_docx(data, PROFILE)['bytes']
+            lines = [p.text for p in Document(BytesIO(data)).paragraphs]
+            self.assertEqual(lines[:7], list(MINISTRY_LINES + GUBKIN_LINES))
+            for expected in ('Лабораторная работа №2', 'Выполнил:', 'Проверил:',
+                             'Измерение ЭДС', 'ПРОВЕРИЛ: контрольная строка'):
+                self.assertIn(expected, lines)

@@ -46,7 +46,7 @@ class CoverContract(unittest.TestCase):
         d.add_page_break();d.add_heading('Введение',1);d.add_paragraph('Текст.');b=io.BytesIO();d.save(b)
         p=Package(format_docx(b.getvalue(),PROFILE)['bytes']);body=first(p.document.documentElement,W,'body');ps=children(body,W,'p');ss=[text(n) for n in ps]
         expected=['МИНИСТЕРСТВО ОБРАЗОВАНИЯ','Условный институт газовых технологий',
-                  'Кафедра промысловых систем','ОТЧЁТ','по учебной дисциплине',
+                  'Кафедра промысловых систем','Отчёт','по учебной дисциплине',
                   'Расчёт гидравлического','сопротивления газового шлейфа']
         self.assertEqual(ss[:len(expected)],expected)
         self.assertFalse(any('укажи' in line for line in ss))

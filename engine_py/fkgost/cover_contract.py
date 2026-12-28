@@ -25,6 +25,7 @@ def canonical_institution(lines):
         return list(MINISTRY_LINES+GUBKIN_LINES)
     return lines
 
+WORK_LABEL=re.compile(r'^(?:отч[её]т\b|(?:расч[её]тно[-–]графическая|курсовая|лабораторная|практическая|контрольная) работа|домашнее задание|расч[её]тное задание)',re.I)
 ROLE=re.compile(r'(?<!\w)(выполнил[аи]?|исполнитель|проверил[аи]?)\s*:',re.I)
 GROUP=re.compile(r'(?<!\w)(?:студент(?:ка)?\s+группы|групп[аы]|гр\.)\s+([А-ЯЁA-Z0-9]+(?:[-–][А-ЯЁA-Z0-9]+)+)',re.I)
 NAME_END=re.compile(r'(?P<name>[А-ЯЁ][а-яё-]+\s+[А-ЯЁ]\.\s*[А-ЯЁ]\.|[А-ЯЁ]\.\s*[А-ЯЁ]\.\s+[А-ЯЁ][а-яё-]+|[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+)\s*$',re.U)
@@ -36,6 +37,11 @@ def safe(p):
     return p.localName=='p' and all(c.localName=='pPr' or (c.localName=='r' and all(q.localName in {'rPr','t','tab','br','lastRenderedPageBreak'} for q in children(c))) for c in children(p)) and not any(p.getElementsByTagNameNS(W,k) for k in ('sectPr','vertAlign'))
 
 def set_line(p,s,profile,style,align='center',before=0,bold=False):
+    # Change only the label, preserving names, group codes and the topic.
+    if style=='FKTitleWork':
+        s=WORK_LABEL.sub(lambda m:m[0].capitalize(),s,count=1)
+    elif style=='FKTitlePerson' and ROLE.match(s):
+        s=ROLE.sub(lambda m:m[0].capitalize(),s,count=1)
     for c in list(children(p)):p.removeChild(c)
     pp=ensure(p,'pPr');ensure(pp,'pStyle',{'val':style});ensure(pp,'jc',{'val':align});ensure(pp,'ind',{'left':0,'right':0,'firstLine':0});ensure(pp,'spacing',{'before':before,'after':0,'line':360,'lineRule':'auto','beforeAutospacing':0,'afterAutospacing':0})
     for k in ('keepNext','keepLines','pageBreakBefore','widowControl','snapToGrid'):ensure(pp,k,{'val':0})
@@ -356,7 +362,7 @@ def preserve_cover_lines(pkg,profile,blocks,city,web_title=False):
                 style='FKTitleCity';align='center';bold=False;before=0
             else:
                 isrole=bool(ROLE.match(line));academic=bool(ACADEMIC_LINE.match(line))
-                iswork=bool(re.match(r'^(?:отч[её]т\b|(?:расч[её]тно[-–]графическая|курсовая|лабораторная|практическая|контрольная) работа|домашнее задание|расч[её]тное задание)',line,re.I))
+                iswork=bool(WORK_LABEL.match(line))
                 if compact and (FACULTY_LINE.match(line) or DEPARTMENT_LINE.match(line)):
                     line=academic_sentence_case(line)
                 before=0;bold=False
@@ -422,7 +428,7 @@ def normalize_cover(pkg,profile, missing_placeholders=True, web_title=False):
     people,notes=people
     upper=nonempty[:people_start]
     # Rebuild only the simple academic cover; keep every source institutional line.
-    work_index=next((i for i,s in enumerate(upper[2:],2) if re.match(r'^(?:отч[её]т\b|(?:расч[её]тно[-–]графическая|курсовая|лабораторная|практическая|контрольная) работа|домашнее задание|расч[её]тное задание)',s,re.I)),None)
+    work_index=next((i for i,s in enumerate(upper[2:],2) if WORK_LABEL.match(s)),None)
     if work_index is None:return False
     # The upper institution is a single semantic block, followed by faculty,
     # department and course. A generic report boilerplate is not the topic.
