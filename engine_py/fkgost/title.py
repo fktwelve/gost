@@ -23,13 +23,15 @@ def has_generated_cover(body, ids):
     return value(style) == ids["FKTitleUniversity"] or text(paragraphs[0]) == MINISTRY
 
 
+ACADEMIC_FIELDS=("Факультет: [название факультета]", "Кафедра: [название кафедры]", "Дисциплина: [название дисциплины]")
+
+
 def blank_title_rows():
     from .cover_contract import GUBKIN_LINES, MINISTRY_LINES
     u="FKTitleUniversity"; b=("FKTitleBlank","")
     # Keep the existing editable template layout and legacy prefix intact.
     return tuple((u,line) for line in MINISTRY_LINES)+(
-        (u," ".join(GUBKIN_LINES)),b,("FKTitleMain","Факультет: [название факультета]"),
-        ("FKTitleMain","Кафедра: [название кафедры]"),("FKTitleMain","Дисциплина: [название дисциплины]"),
+        (u," ".join(GUBKIN_LINES)),b,*(("FKTitleMain",label) for label in ACADEMIC_FIELDS),
         b,("FKTitleWork","[Вид и номер работы]"),("FKTitleTopic","[Тема работы]"),
         ("FKTitleMain","Вариант: [номер варианта]"),
         b,("FKTitlePerson","Выполнил:"),("FKTitlePerson","Группа: [номер группы]"),

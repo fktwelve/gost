@@ -124,15 +124,15 @@ class CompactGubkinCover(TestCase):
         rows=[visible_text(n) for n in nodes]
         self.assertEqual(rows,[*MINISTRY_LINES,
             *GUBKIN_LINES,'',
-            'Факультет вычислительных моделей','Кафедра независимых измерений','',
+            'Факультет вычислительных моделей','Кафедра независимых измерений','Дисциплина: [название дисциплины]','',
             'Домашнее задание № 8','Проверка результатов лабораторных измерений','Вариант 2',
             'Выполнила:','студентка группы РГ-23-20','Волкова Н. В.','Проверила:',
             'доцент','Павлова Т. Н.','Москва, 2026'])
         for index,n in enumerate(nodes):
             pp=first(n,W,'pPr')
-            self.assertEqual(value(first(pp,W,'jc')),'right' if 14<=index<=19 else 'center')
+            self.assertEqual(value(first(pp,W,'jc')),'right' if 15<=index<=20 else 'center')
             self.assertEqual(value(first(first(pp,W,'rPr'),W,'sz')),'32' if index<7 else '28')
-            self.assertEqual(value(first(pp,W,'spacing'),'line'),'240' if index in (7,10) else '360')
+            self.assertEqual(value(first(pp,W,'spacing'),'line'),'240' if index in (7,11) else '360')
         self.assertEqual(format_site_docx(output,PROFILE)['bytes'],output)
 
     def test_calculation_task_canonical_header_and_ordinary_academic_case(self):
@@ -227,6 +227,8 @@ class CoverLabelCase(TestCase):
             data=result['bytes']
             out=Document(BytesIO(data))
             lines=[p.text for p in out.paragraphs]
+            self.assertEqual(lines.count('Факультет: [название факультета]'),1)
+            self.assertEqual(lines[8:11],['Факультет: [название факультета]','Кафедра измерений','Дисциплина: [название дисциплины]'])
             self.assertIn('Иванов П. С.',lines)
             self.assertIn('Петрова А. И.',lines)
             self.assertEqual(lines.count('Иванов Пётр Сергеевич проводит измерения.'),2)

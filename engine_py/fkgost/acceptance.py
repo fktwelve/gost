@@ -890,7 +890,12 @@ def unchanged_cover_lines(a,b):
                         line=academic_sentence_case(line)
                         parts.append(re.sub(r'^домашнее задание\b','Домашнее задание',line,flags=re.I))
                     original=' '.join(' '.join(parts).split())
-                    revised=' '.join(' '.join(academic_sentence_case(line) for line in new[len(approved):]).split())
+                    from .title import ACADEMIC_FIELDS
+                    tail=new[len(approved):]
+                    for slot in ACADEMIC_FIELDS:
+                        if slot in tail and slot not in old and tail.index(slot)<next((i for i,t in enumerate(tail) if work.match(t)),0):
+                            tail.remove(slot)
+                    revised=' '.join(' '.join(academic_sentence_case(line) for line in tail).split())
                     student_name=(r'(?:[А-ЯЁ][а-яё-]+ [А-ЯЁ]\. *[А-ЯЁ]\.'
                                   r'|[А-ЯЁ]\. *[А-ЯЁ]\. [А-ЯЁ][а-яё-]+'
                                   r'|[А-ЯЁ][а-яё-]+(?: [А-ЯЁ][а-яё-]+){2})')
@@ -1308,6 +1313,16 @@ def compare(source, output, *, verified_caption_edits=None):
         source_cover, target_cover = find_cover(body(a)), find_cover(body(b))
         if source_cover and target_cover:
             from .cover_contract import ROLE
+            from .title import ACADEMIC_FIELDS
+            slots={norm(t) for t in ACADEMIC_FIELDS}
+            slots.difference_update(s for i,s in pa if i<source_cover[0])
+            front=children(body(b))[:target_cover[0]]
+            for i,node in enumerate(front):
+                if paragraph_style(node)=='FKTitleWork':break
+                label=norm(visible_text(node))
+                if label in slots and paragraph_style(node)=='FKTitleMain':
+                    pb=[pair for pair in pb if pair!=(i,label)]
+                    slots.remove(label)
             targets = {s for i,s in pb if i < target_cover[0]}
             signatures = False
             for i,node in enumerate(children(body(a))[:source_cover[0]]):

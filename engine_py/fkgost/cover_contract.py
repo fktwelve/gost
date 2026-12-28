@@ -315,6 +315,32 @@ def _single_cover_gap(body,target,prior,profile):
     ensure(first(gap,W,'pPr'),'spacing',{'line':240,'lineRule':'auto'})
 
 
+def complete_academic_rows(body,city,profile):
+    from .title import ACADEMIC_FIELDS
+    rows=children(body)
+    rows=rows[:rows.index(city)]
+    work=next((p for p in rows if paragraph_style(p)=='FKTitleWork'),None)
+    if work is None:return
+    header=rows[:rows.index(work)]
+    anchor=work
+    if header and paragraph_style(header[-1])=='FKTitleBlank':
+        anchor=header[-1]
+    for label in reversed(ACADEMIC_FIELDS):
+        key=label.split(':')[0]
+        pattern=r'^'+key+r'\b'
+        if key=='Дисциплина':
+            pattern=r'^(?:(?:по )?(?:учебной )?дисциплин[ае]|курс)\b'
+        existing=next((p for p in header if re.match(pattern,clean(visible_text(p)),re.I)),None)
+        if existing is None:
+            existing=element(body,'p')
+            body.insertBefore(existing,anchor)
+            set_line(existing,label,profile,'FKTitleMain')
+        elif clean(visible_text(existing)).rstrip(':').casefold()==key.casefold():
+            set_line(existing,label,profile,'FKTitleMain')
+        anchor=existing
+    _single_cover_gap(body,anchor,anchor.previousSibling,profile)
+
+
 def preserve_cover_lines(pkg,profile,blocks,city,web_title=False):
     """Format the existing title in source order without inventing fields."""
     body=blocks[0].parentNode
@@ -425,7 +451,9 @@ def preserve_cover_lines(pkg,profile,blocks,city,web_title=False):
                     if compact and line.upper() in MINISTRY_LINES:line=line.upper()
             set_line(target,line,profile,style,align,before,bold)
             prior=target
-    if compact:_compact_student_block(body,city,profile)
+    if compact:
+        _compact_student_block(body,city,profile)
+        complete_academic_rows(body,city,profile)
     save(pkg,pkg.main,pkg.document)
     return True
 
