@@ -36,11 +36,29 @@ def safe(p):
     # Leave these covers to the style-only formatter.
     return p.localName=='p' and all(c.localName=='pPr' or (c.localName=='r' and all(q.localName in {'rPr','t','tab','br','lastRenderedPageBreak'} for q in children(c))) for c in children(p)) and not any(p.getElementsByTagNameNS(W,k) for k in ('sectPr','vertAlign'))
 
+_PERSON_NAME = re.compile(r'(?<![\w-])([А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?) +([А-ЯЁ][а-яё]+) +([А-ЯЁ][а-яё]+(?:ович|евич|овна|евна|ична|инична|ич))$')
+
+
+def cover_initials(line):
+    """Shorten a surname-first name only in a recognized signature block."""
+    match = _PERSON_NAME.search(line)
+    if not match:
+        return line
+    prefix = line[:match.start()]
+    if prefix and not (ROLE.match(prefix) or GROUP.search(prefix) or CREDENTIAL.search(prefix)
+                       or prefix.strip().lower() in ('студент', 'студентка')):
+        return line
+    surname, given, patronymic = match.groups()
+    return f'{prefix}{surname} {given[0]}. {patronymic[0]}.'
+
+
 def set_line(p,s,profile,style,align='center',before=0,bold=False):
     # Change only the label, preserving names, group codes and the topic.
     if style=='FKTitleWork':
         s=WORK_LABEL.sub(lambda m:m[0].capitalize(),s,count=1)
-    elif style=='FKTitlePerson' and ROLE.match(s):
+    elif style=='FKTitlePerson':
+        s=cover_initials(s)
+    if style=='FKTitlePerson' and ROLE.match(s):
         s=ROLE.sub(lambda m:m[0].capitalize(),s,count=1)
     for c in list(children(p)):p.removeChild(c)
     pp=ensure(p,'pPr');ensure(pp,'pStyle',{'val':style});ensure(pp,'jc',{'val':align});ensure(pp,'ind',{'left':0,'right':0,'firstLine':0});ensure(pp,'spacing',{'before':before,'after':0,'line':360,'lineRule':'auto','beforeAutospacing':0,'afterAutospacing':0})
@@ -146,7 +164,7 @@ _DEPARTMENT_SPLIT=re.compile(r'\s+(?='+_COURSE_BOUNDARY+r')',re.I)
 
 # Accept only names that identify the exact institution in the approved template.
 _GUBKIN_ID=re.compile(
-    r'(?:федеральное государственное автономное образовательное учрежд[е]?ние высшего образования )?'
+    r'(?:федеральное государственное (?:автономное|бюджетное) образовательное учрежд[е]?ние высшего образования )?'
     r'[«"]?(?:(?:(?:российский государственный университет|ргу) нефти и газа|ргуни?г|ргу|губкинский университет)'
     r'(?: \((?:ниу|национальный исследовательский университет|научно[ -]исследовательский университет)\))?'
     r'(?: (?:имени|им\.?)?\s*(?:и\.\s*м\.\s*)?губкина)?|'
@@ -154,7 +172,7 @@ _GUBKIN_ID=re.compile(
 def gubkin_header(lines):
     header=' '.join(lines)
     header=re.sub(r'^(?:министерство науки и высшего образования (?:российской федерации|рф)|'
-                  r'минобрнауки (?:россии|рф)) ', '', header, flags=re.I)
+                  r'министерство образования и науки российской федерации|минобрнауки (?:россии|рф)) ', '', header, flags=re.I)
     return bool(_GUBKIN_ID.fullmatch(header))
 
 def _gubkin_heading_end(blocks):

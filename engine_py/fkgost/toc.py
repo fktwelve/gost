@@ -438,6 +438,13 @@ def _disable_field_updates(root):
 def request_update(package):
     settings_path, settings = related_xml(package, "settings", "settings", "settings")
     _disable_field_updates(settings.documentElement)
+    # Word otherwise stretches each manual line break across the full text width.
+    if any(value(br,'type') in ('','textWrapping') for br in package.document.getElementsByTagNameNS(W,'br')):
+        compat = ensure(settings.documentElement, 'compat')
+        flag = ensure(compat, 'doNotExpandShiftReturn', {'val':1})
+        setting = first(compat,W,'compatSetting')
+        if setting is not None:
+            compat.insertBefore(flag,setting)
     for document in (package.document, *(dom for path, dom in package.xml.items()
                                         if package.content_type(path).endswith(".footer+xml")
                                         or path.startswith("word/footer"))):

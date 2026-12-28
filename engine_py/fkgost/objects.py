@@ -265,6 +265,11 @@ def format_table(table, width, ids, profile=None, *, list_styles=()):
     ensure(props, "jc", {"val": "center"})
     ensure(props, "tblInd", {"type": "dxa", "w": 0})
     ensure(props, "tblLayout", {"type": "fixed"})
+    if min(sizes) >= 1000:
+        margins = ensure(props, "tblCellMar")
+        for side in ("left", "right"):
+            if not positive(value(first(margins,W,side),"w")):
+                ensure(margins, side, {"type":"dxa","w":108})
     borders = ensure(props, "tblBorders")
     for edge in ("top", "left", "bottom", "right", "insideH", "insideV"):
         ensure(borders, edge, {"val": "single", "sz": 4, "color": "000000"})
@@ -924,6 +929,14 @@ def add_missing_table_captions(package, ids, plan, renumber=True, *, source_titl
             title = 'Расчётные данные' if any(NUMBER.fullmatch(text(c).strip()) for c in table.getElementsByTagNameNS(W, 'tc')) else 'Данные'
             if placeholders:
                 title='[Название таблицы]'
+                # Reuse an explicit data heading only for a matching parameter/value grid.
+                if prev is not None and prev.localName=='p' and value(first(first(prev,W,'pPr'), W, 'pStyle')) == ids.get('Heading1'):
+                    heading = re.fullmatch(r'(?:\d+\. +)?(Исходные данные(?: +\([Вв]ариант +№ *\d+\))?)',text(prev).strip())
+                    rows = [children(row,W,'tc') for row in children(table,W,'tr')]
+                    if (heading and len(rows)>=2 and all(len(row)==2 for row in rows)
+                            and all(text(row[0]).strip() and text(row[1]).strip() for row in rows)
+                            and any(re.match(r'^[+-]?\d',text(row[1]).strip()) for row in rows)):
+                        title=heading[1]
             if safe:
                 p.appendChild(text_run(p, label + ' – ' + title))
             else:

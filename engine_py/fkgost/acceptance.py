@@ -1304,6 +1304,22 @@ def compare(source, output, *, verified_caption_edits=None):
         pb=[(i,s) for i,s in pb if i>cover[1]]
     else:
         pa,pb=approved_ministry_header(a,b,pa,pb)
+        # Accept only the exact surname and both source initials in the output cover.
+        source_cover, target_cover = find_cover(body(a)), find_cover(body(b))
+        if source_cover and target_cover:
+            from .cover_contract import ROLE
+            targets = {s for i,s in pb if i < target_cover[0]}
+            signatures = False
+            for i,node in enumerate(children(body(a))[:source_cover[0]]):
+                raw = ' '.join(visible_text(node).split())
+                signatures |= bool(ROLE.match(raw))
+                if not signatures:
+                    continue
+                m = re.search(r'(?<![\w-])([А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?) ([А-ЯЁ])[а-яё]+ ([А-ЯЁ])[а-яё]+(?:ович|евич|овна|евна|ична|ич)$',raw)
+                if m:
+                    short = norm(f'{m[1]} {m[2]}. {m[3]}.')
+                    if short in targets or norm(raw[:m.start()]+short) in targets:
+                        pa = [(idx, text.replace(norm(m[0]),short) if idx==i else text) for idx,text in pa]
     proved_relocations=0
     legacy_order_diff=[s for _,s in pa]!=[s for _,s in pb]
     if legacy_order_diff and drawing_match and old==new:

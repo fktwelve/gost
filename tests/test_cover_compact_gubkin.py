@@ -209,3 +209,54 @@ class CoverLabelCase(TestCase):
             for expected in ('Лабораторная работа №2', 'Выполнил:', 'Проверил:',
                              'Измерение ЭДС', 'ПРОВЕРИЛ: контрольная строка'):
                 self.assertIn(expected, lines)
+
+    def test_initials_and_separate_chapters(self):
+        doc = Document()
+        for line in ('РГУНГ','Кафедра измерений','Отчёт','Проверка точности',
+                     'Выполнил:', 'Студент группы РФ-23-09','Иванов Пётр Сергеевич',
+                     'Проверила:', 'Петрова Анна Ивановна','Москва, 2025'):
+            doc.add_paragraph(line)
+        for label in ('1. Цель работы','2. План эксперимента'):
+            doc.add_heading(label,1)
+            doc.add_paragraph('Иванов Пётр Сергеевич проводит измерения.')
+        stream=BytesIO()
+        doc.save(stream)
+        data=stream.getvalue()
+        for _ in range(2):
+            result=format_site_docx(data,PROFILE)
+            data=result['bytes']
+            out=Document(BytesIO(data))
+            lines=[p.text for p in out.paragraphs]
+            self.assertIn('Иванов П. С.',lines)
+            self.assertIn('Петрова А. И.',lines)
+            self.assertEqual(lines.count('Иванов Пётр Сергеевич проводит измерения.'),2)
+            chapters=[p for p in out.paragraphs if p.style.style_id=='Heading1']
+            self.assertEqual(len(chapters),2)
+            self.assertTrue(all(p.paragraph_format.page_break_before for p in chapters))
+            self.assertEqual(result['independent_acceptance']['status'],'PASS')
+
+    def test_lab_data_caption_and_manual_breaks(self):
+        doc=Document()
+        for line in ('Министерство образования и науки Российской Федерации',
+                     'Федеральное государственное бюджетное образовательное учреждение высшего образования',
+                     '«Российский государственный университет нефти и газа (НИУ) имени И.М. Губкина»',
+                     'Кафедра измерений','Отчёт','Выполнил: Иванов А. Б.','Москва, 2025'):
+            doc.add_paragraph(line)
+        doc.add_heading('1. Цель работы',1)
+        doc.add_paragraph('1. Замерить давление.\n2. Сравнить результаты.')
+        doc.add_heading('2. Исходные данные (Вариант №15)',1)
+        table=doc.add_table(rows=2,cols=2)
+        for c,v in zip(table._cells,['Скорость','110 / 70','Глубина','0.7 / 0.4']):
+            c.text=v
+        stream=BytesIO()
+        doc.save(stream)
+        data=stream.getvalue()
+        for _ in range(2):
+            data=format_site_docx(data,PROFILE)['bytes']
+            out=Document(BytesIO(data))
+            lines=[p.text for p in out.paragraphs]
+            self.assertEqual(lines[:7],list(MINISTRY_LINES+GUBKIN_LINES))
+            self.assertIn('Таблица 1 – Исходные данные (Вариант №15)',lines)
+            self.assertEqual([c.text for c in out.tables[0]._cells],['Скорость','110 / 70','Глубина','0.7 / 0.4'])
+            self.assertTrue(out.settings.element.xpath('w:compat/w:doNotExpandShiftReturn'))
+            self.assertTrue(out.tables[0]._tbl.xpath('w:tblPr/w:tblCellMar/w:left[@w:w="108"]'))
