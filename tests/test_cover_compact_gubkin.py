@@ -244,6 +244,7 @@ class CoverLabelCase(TestCase):
             doc.add_paragraph(line)
         doc.add_heading('1. Цель работы',1)
         doc.add_paragraph('1. Замерить давление.\n2. Сравнить результаты.')
+        doc.add_paragraph("Проверить показания\nизмерительного прибора.")
         doc.add_heading('2. Исходные данные (Вариант №15)',1)
         table=doc.add_table(rows=2,cols=2)
         for c,v in zip(table._cells,['Скорость','110 / 70','Глубина','0.7 / 0.4']):

@@ -12,6 +12,9 @@ def format_site_docx(source, profile, options=None):
     values.update(blank_title=True, table_title_placeholders=True, web_chapter_flow=True, web_title_contract=True, web_narrow_landscape=True)
     edits = values.pop('table_title_edits', None)
     offer_edits = values.pop('offer_table_title_edits', False) is True
+    if not values.get("source_digest") and not values.get("overrides"):
+        from .report_lines import recover
+        source = recover(source)
     result = format_docx(source, profile, values)
     original_audit = result['independent_acceptance']
     if original_audit['status'] != 'FAIL' and edits is not None:

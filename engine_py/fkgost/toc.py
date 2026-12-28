@@ -377,7 +377,7 @@ def add_toc(package, ids, depth, header_changes=None, native_cache=(), *, show_e
             link = element(row, "hyperlink", {"anchor": name, "history": 1})
             link.appendChild(text_run(link, label, ids["FKCrossRef"]))
             row.appendChild(link)
-            row.appendChild(tab_run(row))
+            link.appendChild(tab_run(row))
             for run in field_runs(row, f"PAGEREF {name}" + r" \h"):
                 row.appendChild(run)
             rows.append(row)
