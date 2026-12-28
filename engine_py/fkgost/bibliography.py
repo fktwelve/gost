@@ -152,7 +152,7 @@ def render_entry(kind, fields):
         if fields["accessed_at"]:
             url += " (дата обращения: " + fields["accessed_at"] + ")"
         segments.append(url)
-    return " — ".join(segments).rstrip(".") + "."
+    return " – ".join(segments).rstrip(".") + "."
 
 
 def bibliography_review(package, entries=None):

@@ -16,19 +16,19 @@ WEB = {"title": "Методика", "url": "https://example.test/test", "accesse
 class BibliographyTests(unittest.TestCase):
     def test_templates_and_missing_data(self):
         templates = [
-            ("book", BOOK, "Свойства образцов — Москва : Учебная печать, 2024."),
-            ("article", ARTICLE, "Расчёт // Сборник испытаний — 2021 — С. 3–9."),
-            ("conference", ARTICLE, "Расчёт // Сборник испытаний — 2021 — С. 3–9."),
+            ("book", BOOK, "Свойства образцов – Москва : Учебная печать, 2024."),
+            ("article", ARTICLE, "Расчёт // Сборник испытаний – 2021 – С. 3–9."),
+            ("conference", ARTICLE, "Расчёт // Сборник испытаний – 2021 – С. 3–9."),
             ("thesis", {"title": "Измерения", "place": "Москва", "year": "2019", "extent": "80 с."},
-             "Измерения — Москва, 2019 — 80 с."),
+             "Измерения – Москва, 2019 – 80 с."),
             ("standard", {"designation": "ГОСТ 0000", "title": "Синтетический стандарт", "year": "2000"},
-             "ГОСТ 0000. Синтетический стандарт — 2000."),
+             "ГОСТ 0000. Синтетический стандарт – 2000."),
             ("act", {"designation": "№ 00", "title": "Синтетический акт", "date": "15.02.2020"},
-             "№ 00. Синтетический акт — 15.02.2020."),
-            ("report", {"title": "Отчёт испытаний", "year": "2025"}, "Отчёт испытаний — 2025."),
-            ("web", WEB, "Методика — URL: https://example.test/test (дата обращения: 01.12.2026)."),
+             "№ 00. Синтетический акт – 15.02.2020."),
+            ("report", {"title": "Отчёт испытаний", "year": "2025"}, "Отчёт испытаний – 2025."),
+            ("web", WEB, "Методика – URL: https://example.test/test (дата обращения: 01.12.2026)."),
             ("foreign", {**BOOK, "title": "Tests", "place": "London", "publisher": "Example"},
-             "Tests — London : Example, 2024."),
+             "Tests – London : Example, 2024."),
         ]
         for kind, fields, golden in templates:
             with self.subTest(kind=kind):

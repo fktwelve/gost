@@ -79,7 +79,7 @@ def apply(data, request):
                 or SLOT.casefold() in title.casefold()
                 or re.match(r'^таблица\s+[0-9]', title.strip(), re.I)):
             raise PackageError(INVALID)
-        title = ' '.join(title.split())
+        title = ' '.join(title.split()).replace('—','–')
         p, label, target = slots[key]
         if target is not None:
             undo.append((target, target.data))

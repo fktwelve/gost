@@ -29,3 +29,31 @@ class ReportLines(TestCase):
             links=body.xpath('./w:p/w:hyperlink[.//w:tab]/@w:anchor')
             self.assertEqual(len(links),2)
             self.assertEqual(links,body.xpath('./w:p/w:bookmarkStart[starts-with(@w:name,"fk_toc_")]/@w:name'))
+
+    def test_editable_sources_and_dash(self):
+        doc=Document()
+        doc.add_heading('Введение',1)
+        doc.add_paragraph('Давление — измеряемая величина. https://example.org/a—b')
+        doc.add_heading('Заключение',1)
+        doc.add_paragraph('Выводы по работе.')
+        buf=BytesIO()
+        doc.save(buf)
+        data=buf.getvalue()
+        for i in range(3):
+            result=format_site_docx(data,PROFILE)
+            self.assertNotEqual(result['independent_acceptance']['status'],'FAIL')
+            data=result['bytes']
+            out=Document(BytesIO(data))
+            lines=[p.text for p in out.paragraphs]
+            self.assertIn('Давление – измеряемая величина. https://example.org/a—b',lines)
+            self.assertEqual(lines.count('Список использованных источников'),1)
+            heading,entry=out.paragraphs[-2:]
+            self.assertTrue(heading.paragraph_format.page_break_before)
+            self.assertTrue(entry._p.xpath('./w:pPr/w:numPr/w:numId[@w:val!="0"]'))
+            if i<2:self.assertIn('[Укажите использованный источник',entry.text)
+            else:self.assertEqual(entry.text,'Автор. Название. 2025.')
+            if i==1:
+                entry.text='Автор. Название. 2025.'
+                buf=BytesIO()
+                out.save(buf)
+                data=buf.getvalue()

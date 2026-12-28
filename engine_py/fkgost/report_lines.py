@@ -1,6 +1,7 @@
 """Recover plain report paragraphs separated by manual line breaks."""
 import re
-from .analyze import protected_front
+from .analyze import protected_front, bibliography_heading, analyze_package
+from .fields import text_run, has_field
 from .analyze import visible_text, paragraph_style
 from .opc import Package, PackageError, W, M, first, children
 from .word import element, save, value
@@ -47,13 +48,55 @@ def linear(node):
     separator={'f':'/','sSup':'^'}.get(node.localName,'')
     return separator.join(linear(c) for c in children(node))
 
+SOURCES='Список использованных источников'
+SOURCE_SLOT='[Укажите использованный источник: автор, название, год или ссылка]'
+
+
+def source_section(pkg,body,cover):
+    blocks=children(body)
+    start=cover[0]+1 if cover else 0
+    paragraphs=[p for p in blocks[start:] if p.localName=='p'
+                and not paragraph_style(p).startswith('TOC') and not has_field(p,'PAGEREF')]
+    title=next((p for p in paragraphs if bibliography_heading(visible_text(p))),None)
+    stop=first(body,W,'sectPr')
+    if title is None:
+        report=cover and any(re.search(r'^(?:отч[её]т\b|(?:лабораторная|курсовая|практическая) работа)',visible_text(p).strip(),re.I)
+                             for p in blocks[:start])
+        if not report and not any(re.fullmatch(r'(?:\d+[.)]?\s+)?(?:заключение|выводы)[:.]?',visible_text(p).strip(),re.I) for p in paragraphs):
+            return False
+        analysis=analyze_package(pkg)['blocks']
+        if sum(b['level']==1 and b['kind'] in ('heading','unnumbered_heading') for b in analysis)<2:return False
+        stop=next((blocks[b['id']] for b in analysis if b['kind']=='appendix'),stop)
+        title=element(body,'p')
+        title.appendChild(text_run(title,SOURCES))
+        body.insertBefore(title,stop)
+    else:
+        for node in blocks[blocks.index(title)+1:]:
+            if node.localName=='sectPr':break
+            if re.match(r'^приложение\b',visible_text(node).strip(),re.I):
+                stop=node
+                break
+            if node.localName!='p' or visible_text(node).strip() or node.getElementsByTagNameNS(W,'drawing'):return False
+    entry=element(body,'p')
+    entry.appendChild(text_run(entry,SOURCE_SLOT))
+    body.insertBefore(entry,title.nextSibling)
+    return True
+
+
 def recover(source):
     pkg=Package(source)
     body=first(pkg.document.documentElement,W,'body')
-    if protected_front(body):return source
+    protected=protected_front(body)
     cover=find_cover(body)
-    changed=False
-    for p in children(body)[cover[0]+1 if cover else 0:]:
+    changed=not protected and source_section(pkg,body,cover)
+    for t in pkg.document.getElementsByTagNameNS(W,'t'):
+        for c in t.childNodes:
+            if c.nodeType==c.TEXT_NODE and '—' in c.data:
+                updated=re.sub(r'https?://\S+|—',lambda m:'–' if m[0]=='—' else m[0],c.data)
+                if updated!=c.data:
+                    c.data=updated
+                    changed=True
+    for p in ([] if protected else children(body)[cover[0]+1 if cover else 0:]):
         if p.localName!='p' or paragraph_style(p) not in ('','Normal','a1'):continue
         if not (p.getElementsByTagNameNS(W,'br') or p.getElementsByTagNameNS(W,'cr') or '=' in visible_text(p)):continue
         if any(c.namespaceURI!=W or c.localName not in ('pPr','r','proofErr') for c in children(p)):continue

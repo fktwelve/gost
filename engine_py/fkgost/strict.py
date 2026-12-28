@@ -111,7 +111,7 @@ def prepare(pkg):
         if n in front:continue
         if re.fullmatch(r"(?:FK_)*TOC[1-9]",paragraph_style(n)):continue
         t=text(n).strip(); cap=CAP.fullmatch(t)
-        if bibliography_heading(visible_text(n)) and ' '.join(t.casefold().split()).rstrip('.:') not in {'список литературы', 'нормативные источники'}:
+        if bibliography_heading(visible_text(n)) and ' '.join(t.casefold().split()).rstrip('.:') not in {'список литературы', 'нормативные источники', 'список использованных источников'}:
             if replace_heading_label(n,'Список литературы'):
                 t=text(n).strip();changes.append('bibliography_heading_canonicalized')
             else:pkg.warnings.append('complex_bibliography_heading_preserved')
