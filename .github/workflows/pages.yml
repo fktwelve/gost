@@ -17,7 +17,7 @@ on:
         required: true
         default: false
       release_mode:
-        description: Full release or staged DOCX and PDF page copies
+        description: Full release or staged DOCX only
         type: choice
         required: true
         default: pdf-demo
@@ -255,7 +255,7 @@ jobs:
           path: ${{ runner.temp }}/fkgost-public-smoke
           if-no-files-found: ignore
   staged_pages:
-    name: Publish DOCX and PDF page copies
+    name: Publish DOCX only
     if: github.event_name == 'workflow_dispatch' && inputs.publish && inputs.release_mode == 'staged' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -267,9 +267,8 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     env:
-      VITE_ENABLE_PDF_DEMO: '1'
+      VITE_ENABLE_PDF_DEMO: '0'
       VITE_ENABLE_PDF_PREVIEW: '0'
-      VITE_PDF_COPY_ONLY: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -287,13 +286,13 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: python scripts/audit_release.py --dist
-      - run: python -m scripts.pages_artifact record "$RUNNER_TEMP/staged-pages.json" --release-mode pdf-demo
+      - run: python -m scripts.pages_artifact record "$RUNNER_TEMP/staged-pages.json" --release-mode docx-only
       - run: npx playwright install --with-deps chromium webkit
-      - name: Test staged DOCX and complete PDF copies
+      - name: Test DOCX and reject PDF even on legacy links
         run: |
           npx playwright test tests/browser.spec.js tests/browser-toc-first-pass.spec.js --project=chromium --project=webkit
-          npx playwright test tests/browser-demo.spec.js --project=chromium --project=webkit -g 'complete Word page copy'
-      - run: python -m scripts.pages_artifact check "$RUNNER_TEMP/staged-pages.json" --release-mode pdf-demo
+          npx playwright test tests/browser-demo.spec.js --project=chromium --project=webkit -g 'default build cannot turn on PDF'
+      - run: python -m scripts.pages_artifact check "$RUNNER_TEMP/staged-pages.json" --release-mode docx-only
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -317,7 +316,7 @@ jobs:
                   time.sleep(10)
           PY
           npx playwright test --config scripts/live_smoke.config.mjs tests/browser.spec.js -g 'format and download locally with CPython parity'
-          npx playwright test --config scripts/live_smoke.config.mjs tests/browser-demo.spec.js -g 'complete Word page copy'
+          npx playwright test --config scripts/live_smoke.config.mjs tests/browser-demo.spec.js -g 'default build cannot turn on PDF'
   review_docx_safari:
     name: Safari real macOS review (DOCX-only; never deploys)
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'review/v14-final-vector'

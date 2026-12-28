@@ -129,7 +129,9 @@ test('direct link never downloads a partial preview on an unsupported second pag
 test('default build cannot turn on PDF via a demo URL fragment',async ({page})=>{
   test.skip(enabled,'Only the ordinary DOCX build');
   await page.goto(app+'#pdf-demo');
-  await expect(mode(page,'Попробовать PDF')).toHaveCount(0);
+  await expect(page.getByRole('tab')).toHaveCount(0);
+  await expect(page.getByRole('heading',{name:'Оформление отчётов Word'})).toBeVisible();
+  await expect(page.locator('main')).not.toContainText(/PDF/i);
   await expect(input(page)).not.toHaveAttribute('accept',/\.pdf/);
   await input(page).setInputFiles(bytes('report.pdf',pdfType,await pdf()));
   await expect(page.getByRole('status')).toContainText(/только DOCX/i);
