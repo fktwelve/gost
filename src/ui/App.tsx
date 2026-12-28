@@ -243,7 +243,12 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
         setError('При обработке изменились данные документа. Результат не выдан.');
         return;
       }
-      finishExport(message);
+      try {
+        finishExport(message);
+      } catch {
+        worker.current.stop();
+        setError('Не удалось подготовить файл для скачивания. Повторите обработку.');
+      }
     }
   }
 
@@ -381,7 +386,7 @@ function DocumentWorkspace({ mode }: { mode: Mode }) {
             </div>}
             {error && <p className="error">{error}</p>}
             {pdfNote && <p className="note">{pdfNote}</p>}
-            {file && !phase && !result && !error && <button className="button secondary" type="button" onClick={() => run(file)}>
+            {file && !phase && !result && <button className="button secondary" type="button" onClick={() => run(file)}>
               Повторить обработку
             </button>}
 

@@ -55,18 +55,23 @@ def first(node, ns, name):
 
 
 _job_xml = ContextVar("fkgost_job_xml", default=None)
+_job_parts = ContextVar("fkgost_job_parts", default=None)
 
 
 @contextmanager
 def xml_job():
-    """Only reuse pure XML results inside a single synchronous analysis or export."""
+    """Share immutable data only within a single synchronous analysis or export."""
     cache = {}
     token = _job_xml.set(cache)
+    parts = {}
+    parts_token = _job_parts.set(parts)
     try:
         yield
     finally:
         cache.clear()
         _job_xml.reset(token)
+        parts.clear()
+        _job_parts.reset(parts_token)
 
 
 def xml_memo(data, limits, purpose, read):
@@ -278,14 +283,23 @@ class Package:
                         raise PackageError("Шифрование или метод сжатия DOCX не поддерживаются.")
                     if item.file_size > self.limits.member or item.file_size > max(1, item.compress_size) * self.limits.ratio:
                         raise PackageError("Одна из частей DOCX превышает лимит распаковки.")
-                    payload = bytearray()
+                    if total + item.file_size > self.limits.expanded:
+                        raise PackageError("Исчерпан лимит распаковки DOCX.")
                     with archive.open(item) as stream:
-                        while chunk := stream.read(64 * 1024):
-                            total += len(chunk)
-                            if total > self.limits.expanded or len(payload) + len(chunk) > self.limits.member:
-                                raise PackageError("Исчерпан лимит распаковки DOCX.")
-                            payload.extend(chunk)
-                    self.parts[item.filename] = bytes(payload)
+                        payload = stream.read(item.file_size + 1)
+                    if len(payload) != item.file_size:
+                        raise PackageError("Неверный размер части DOCX.")
+                    total += len(payload)
+                    # Each archive is still read and CRC-checked. Keep only one copy
+                    # of identical large parts across the independent audit passes.
+                    shared = _job_parts.get()
+                    if shared is not None and len(payload) >= 256 * 1024:
+                        previous = shared.get(item.filename)
+                        if previous == payload:
+                            payload = previous
+                        elif previous is None and sum(map(len, shared.values())) + len(payload) <= 20 * MIB:
+                            shared[item.filename] = payload
+                    self.parts[item.filename] = payload
                     self.info[item.filename] = item
         except (BadZipFile, EOFError, OSError, RuntimeError, ZlibError) as exc:
             raise PackageError("Не удалось прочитать ZIP-пакет DOCX.") from exc

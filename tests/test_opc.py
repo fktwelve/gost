@@ -3,7 +3,7 @@ import unittest
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from engine_py.fkgost.analyze import analyze
-from engine_py.fkgost.opc import Limits, Package, PackageError, roundtrip, safe_xml
+from engine_py.fkgost.opc import Limits, Package, PackageError, roundtrip, safe_xml, xml_job
 from tests.synthetic import parts, sample
 
 
@@ -18,6 +18,22 @@ def replace(source, changes):
 
 
 class PackageTests(unittest.TestCase):
+    def test_large_part_reuse_is_exact_and_job_local(self):
+        path = "fkgost-synthetic.bin"
+        source = sample(1024 * 1024)
+        with xml_job():
+            original = Package(source)
+            data = original.parts[path]
+            self.assertIs(Package(original.write()).parts[path], data)
+            changed = data[:-1] + bytes([data[-1] ^ 1])
+            self.assertEqual(Package(replace(source, {path: changed})).parts[path], changed)
+            with self.assertRaises(PackageError):
+                Package(source, Limits(expanded=len(data)))
+            with self.assertRaises(PackageError):
+                Package(source, Limits(member=len(data)-1))
+        with xml_job():
+            self.assertIsNot(Package(source).parts[path], data)
+
     def test_roundtrip(self):
         source = sample(256)
         self.assertEqual(parts(BytesIO(source)), parts(BytesIO(roundtrip(source))))

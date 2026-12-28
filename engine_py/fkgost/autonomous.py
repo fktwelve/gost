@@ -24,15 +24,15 @@ def _prepare(source, original=None, *, toc_depth=3):
     for key,data in original.parts.items():
         if key!=original.main and out.parts.get(key)!=data:
             raise PackageError('Изменена защищённая часть при подготовке.')
-    return normalized,warnings
+    return normalized,warnings,out
 
 
 @xml_job()
 def analyze(source, profile=None):
     from .analyze import analyze_package
     raw=Package(source);raw_map=analyze_package(raw)
-    normalized, warnings=_prepare(source,raw)
-    out=pipeline.analyze(normalized,profile)
+    normalized, warnings, prepared=_prepare(source,raw)
+    out=pipeline.analyze(normalized,profile,package=prepared)
     out['source_blocks']=raw_map['blocks']
     out['normalization_warnings']=warnings
     out['source_digest']=hashlib.sha256(source).hexdigest()
@@ -413,9 +413,8 @@ def format_docx(source,profile,options=None):
         raise PackageError('Документ изменился. Повторите анализ.')
     from .analyze import analyze_package
     raw=Package(source);raw_map=analyze_package(raw)
-    normalized,warnings=_prepare(source,raw,toc_depth=(options.get("toc_depth",profile["toc_depth"])
+    normalized,warnings,prepared=_prepare(source,raw,toc_depth=(options.get("toc_depth",profile["toc_depth"])
                                                        if options.get("toc",True) else None))
-    prepared=Package(normalized)
     options.pop('source_digest',None)
     # Generate contents for recognizable reports even if the source lacks it.
     # Preserve genuinely unstructured notes; explicit toc=False remains respected.
@@ -448,8 +447,9 @@ def format_docx(source,profile,options=None):
     recognition=analyze_package(prepared)
     recognition['source_digest']=hashlib.sha256(normalized).hexdigest()
     options.setdefault('round_table_values',False)
-    result=pipeline.format_docx(normalized,profile,options,recognition=recognition,package=prepared,defer_figure_pairs=True)
-    base=result['bytes'];pkg=Package(base)
+    result,pkg=pipeline.format_checked(normalized,profile,options,recognition=recognition,package=prepared,defer_figure_pairs=True)
+    del prepared,normalized
+    base=result['bytes']
     from .strict import visual_contract
     visual_contract(pkg,profile)
     from .cover_contract import enforce_title_sizes,enforce_web_title_header,normalize_cover,isolate_contents

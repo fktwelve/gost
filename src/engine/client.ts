@@ -36,36 +36,41 @@ export class DocumentWorker {
     if (repeated) this.clearIdle();
     else if (this.sameFile) this.stop();
     const jobId = ++this.generation;
+    let reading = true;
+    const failed = () => {
+      if (jobId !== this.generation) return;
+      this.stop();
+      receive({ jobId, type: 'error', code: 'worker',
+        message: 'Браузер прервал работу обработчика. Повторите обработку или закройте лишние вкладки.' });
+    };
     try {
       const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer());
       if (jobId !== this.generation) return;
       if (signature.length !== 4 || signature[0] !== 0x50 || signature[1] !== 0x4b ||
           signature[2] !== 0x03 || signature[3] !== 0x04) {
-        if (repeated) this.stop();
-        receive({ jobId, type: 'error', message: 'Не удалось прочитать ZIP-пакет DOCX.' });
+        this.stop();
+        receive({ jobId, type: 'error', code: 'package', message: 'Не удалось прочитать ZIP-пакет DOCX.' });
         return;
       }
       const bytes = await file.arrayBuffer();
       if (jobId !== this.generation) return;
+      reading = false;
       const worker = this.worker ??= new Worker(
         new URL('./worker.ts', import.meta.url), { type: 'module' },
       );
       worker.onmessage = ({ data }: MessageEvent<Reply>) => {
-        if (data.jobId !== this.generation) return;
+        if (jobId !== this.generation || data.jobId !== jobId) return;
         if (data.type === 'export') this.afterExport(file, data, repeated);
-        if (repeated && data.type === 'error') this.stop();
+        if (data.type === 'error') this.stop();
         receive(data);
       };
-      worker.onerror = () => {
-        if (jobId !== this.generation) return;
-        this.stop();
-        receive({ jobId, type: 'error', message: 'Браузер не смог запустить локальный обработчик.' });
-      };
+      worker.onerror = worker.onmessageerror = failed;
       worker.postMessage({ jobId, type, bytes, options }, [bytes]);
     } catch {
-      if (jobId === this.generation) {
-        if (repeated) this.stop();
-        receive({ jobId, type: 'error', message: 'Не удалось прочитать файл.' });
+      if (!reading) failed();
+      else if (jobId === this.generation) {
+        this.stop();
+        receive({ jobId, type: 'error', code: 'read', message: 'Не удалось прочитать файл.' });
       }
     }
   }

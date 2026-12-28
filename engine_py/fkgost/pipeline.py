@@ -14,8 +14,8 @@ from .title import add_title, add_blank_title, find_cover, format_existing_cover
 from .toc import add_toc, request_update, compact_layout_gaps, normalize_toc_runs, plain_native_toc_plan
 
 
-def analyze(source, profile=None):
-    package = Package(source)
+def analyze(source, profile=None, *, package=None):
+    package = package or Package(source)
     result = analyze_package(package)
     body = first(package.document.documentElement, W, "body")
     result["source_digest"] = hashlib.sha256(source).hexdigest()
@@ -65,6 +65,13 @@ def reference_text_changes(plan, expected):
 
 
 def format_docx(source, profile, options=None, recognition=None, package=None, *, defer_figure_pairs=False):
+    result, _ = format_checked(source, profile, options, recognition, package,
+                               defer_figure_pairs=defer_figure_pairs)
+    return result
+
+
+def format_checked(source, profile, options=None, recognition=None, package=None, *, defer_figure_pairs=False):
+    """Return the validated, re-opened output for the subsequent layout pass."""
     options = options or {}
     package = package or Package(source)
     digest = options.get("source_digest")
@@ -179,9 +186,10 @@ def format_docx(source, profile, options=None, recognition=None, package=None, *
     if "drawings" in enabled and not defer_figure_pairs:
         fit_captioned_pairs(package, profile)
     output = package.write()
-    audit = validate(source, output, {"expected_text": text(package.document), "expected_tables": expected_tables, "rebuilt_toc": bool(rebuilt_toc)})
+    checked = Package(output)
+    audit = validate(source, checked, {"expected_text": text(package.document), "expected_tables": expected_tables, "rebuilt_toc": bool(rebuilt_toc)})
     if audit["status"] != "PASS":
         codes = ", ".join(item["rule_id"] for item in audit["checks"])
         raise PackageError("DOCX не прошёл контроль целостности (" + codes + ").")
     return {"bytes": output, "audit": audit, "warnings": list(dict.fromkeys(package.warnings)),
-            "field_update_state": "pending_word", "has_toc": has_field(package.document, "TOC")}
+            "field_update_state": "pending_word", "has_toc": has_field(package.document, "TOC")}, checked

@@ -91,6 +91,26 @@ test('reject invalid DOCX, cancel a job and retry successfully', async ({ page }
   await expect.poll(probe).toEqual({ posted: 2, terminated: 1, forwarded: 1 });
 });
 
+test('release a failed worker and retry the selected DOCX after an export failure', async ({ page }, info) => {
+  await page.goto('/gost/');
+  await page.evaluate(() => {
+    const create = URL.createObjectURL;
+    URL.createObjectURL = function(blob) {
+      if (blob.type.includes('wordprocessingml')) {
+        URL.createObjectURL = create;
+        throw new Error('simulated download preparation failure');
+      }
+      return create.call(URL, blob);
+    };
+  });
+  await page.getByLabel('Исходный документ').setInputFiles(fixture(info));
+  await expect(page.locator('.error')).toContainText('для скачивания', { timeout: 60_000 });
+  await expect(page.locator('a[download]')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Повторить обработку' }).click();
+  await expect(page.locator('a[download]')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('.error')).toHaveCount(0);
+});
+
 test('responsive layout and keyboard access', async ({ page, browserName }) => {
   await page.goto('/gost/');
   for (const [width, height] of [[360, 800], [390, 844], [768, 1024], [1440, 900]]) {

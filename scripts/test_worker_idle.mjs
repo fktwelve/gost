@@ -85,4 +85,39 @@ for (const label of ['expiry','visibility','stop','replacement','analyze','retry
   assert(old.closed, label);
   assert.equal(timers.size, 0, label);
 }
-console.log('PASS: 13 small-document repeat and disposal controls.');
+for (const reason of ['package', 'python', 'onerror', 'onmessageerror']) {
+  const client = new DocumentWorker(), events = [];
+  const input = file(5 * MiB);
+  await client.run('format', input, reply => events.push(reply));
+  const original = last, notify = original.onmessage;
+  if (reason.startsWith('on')) original[reason]();
+  else original.deliver({type:'error', code:reason});
+  assert(original.closed);
+  assert.equal(events[0].code, reason.startsWith('on') ? 'worker' : reason);
+  await client.run('format', input, reply => events.push(reply));
+  assert.notEqual(last, original);
+  notify({data:{jobId:original.jobId, type:'export'}});
+  assert.equal(events.length, 1);
+  last.deliver();
+  assert.equal(events.length, 2);
+  assert(last.closed);
+}
+
+{
+  const client = new DocumentWorker(), events = [];
+  const pending = Promise.withResolvers();
+  const slow = file();
+  slow.arrayBuffer = () => pending.promise;
+  const job = client.run('format', slow, reply => events.push(reply));
+  await new Promise(resolve => setImmediate(resolve));
+  client.stop();
+  await client.run('format', file(), reply => events.push(reply));
+  const replacement = last;
+  pending.resolve(new ArrayBuffer(4));
+  await job;
+  assert.equal(last, replacement);
+  last.deliver();
+  assert.equal(events.length, 1);
+  client.stop();
+}
+console.log('PASS: 18 repeat, cancellation and disposal controls.');

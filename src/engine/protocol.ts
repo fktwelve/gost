@@ -67,6 +67,6 @@ type Measurements = { initMs: number; processingMs: number; wasmBytes: number };
 
 export type Reply =
   | { jobId: number; type: 'progress'; phase: 'runtime' | 'analyze' | 'format' }
-  | { jobId: number; type: 'error'; message: string }
+  | { jobId: number; type: 'error'; code: 'read' | 'package' | 'runtime' | 'python' | 'worker' | 'export'; message: string }
   | { jobId: number; type: 'analysis'; analysis: Analysis; measurements: Measurements }
   | { jobId: number; type: 'export'; info: ExportInfo; bytes: ArrayBuffer; measurements: Measurements };

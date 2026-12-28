@@ -23,11 +23,13 @@ from fkgost.opc import PackageError
 def fkgost_job(operation, source, profile, options):
     try:
         if operation == "analyze":
-            return json.dumps(analyze(bytes(source), json.loads(profile))), None
-        result = format_site_docx(bytes(source), json.loads(profile), json.loads(options))
+            return json.dumps(analyze(source.to_bytes(), json.loads(profile))), None
+        result = format_site_docx(source.to_bytes(), json.loads(profile), json.loads(options))
         if result.get("independent_acceptance", {}).get("status") == "FAIL":
             raise PackageError("Независимая проверка выявила изменение защищённых данных. Выдача файла остановлена; исходник не изменён.")
         output = result.pop("bytes")
+        # The UI only needs the audit and notices, not two full paragraph maps.
+        result.pop("recognition", None)
         return json.dumps(result), output
     except PackageError as error:
         return json.dumps({"error": str(error)}), None
@@ -43,7 +45,7 @@ function send(reply: Reply, transfer: ArrayBuffer[] = []) {
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   const { jobId, type, bytes, options } = data;
   let initMs = 0;
-  let initialized = false;
+  let stage: 'runtime' | 'python' | 'export' = 'runtime';
   try {
     const start = performance.now();
     if (!runtime) {
@@ -54,20 +56,21 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       });
     }
     const py = await runtime;
-    initialized = true;
+    stage = 'python';
     initMs = performance.now() - start;
     send({ jobId, type: 'progress', phase: type });
     const job = py.globals.get('fkgost_job');
-    const input = py.toPy(new Uint8Array(bytes));
-    const reply = job(type, input, JSON.stringify(profile), JSON.stringify(options ?? {}));
+    let reply;
     try {
+      reply = job(type, new Uint8Array(bytes), JSON.stringify(profile), JSON.stringify(options ?? {}));
+      stage = 'export';
       const details: Analysis | ExportInfo | { error: string } = JSON.parse(reply.get(0));
       const measurements = {
         initMs, processingMs: performance.now() - start - initMs,
         wasmBytes: (py as unknown as { _module: { HEAPU8: Uint8Array } })._module.HEAPU8.buffer.byteLength,
       };
       if ('error' in details) {
-        send({ jobId, type: 'error', message: details.error });
+        send({ jobId, type: 'error', code: 'package', message: details.error });
       } else if (type === 'analyze') {
         send({ jobId, type: 'analysis', analysis: details as Analysis, measurements });
       } else {
@@ -81,13 +84,15 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         }
       }
     } finally {
-      reply.destroy();
-      input.destroy?.();
+      reply?.destroy();
       job.destroy();
     }
   } catch {
-    send({ jobId, type: 'error', message: initialized
-      ? 'Не удалось обработать документ. Повторите попытку или выберите другой файл.'
-      : 'Не удалось запустить обработчик Word. Перезагрузите страницу и повторите попытку.' });
+    const messages = {
+      runtime: 'Не удалось загрузить обработчик Word. Проверьте соединение и повторите попытку.',
+      python: 'Не удалось обработать документ. Повторите попытку или выберите другой файл.',
+      export: 'Не удалось подготовить файл для скачивания. Повторите обработку.',
+    };
+    send({ jobId, type: 'error', code: stage, message: messages[stage] });
   }
 };
